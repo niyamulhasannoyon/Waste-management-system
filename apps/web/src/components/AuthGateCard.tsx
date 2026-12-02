@@ -7,7 +7,6 @@ import { Button } from '@/components/ui/button';
 import { StatusBadge } from '@/components/ui/badge';
 import { useCleanSavar } from '@/context/CleanSavarContext';
 import { ROLE_LABELS_BN } from '@/lib/savar-data';
-import { isAllowedDevEmail, isUserApprovedAdmin } from '@/lib/dev-store';
 import type { UserRole } from '@/lib/types';
 
 interface AuthGateCardProps {
@@ -23,32 +22,7 @@ export function AuthGateCard({
   allowedRoles,
   children,
 }: AuthGateCardProps) {
-  const { authReady, profile, session, applyAuthSession, openAuthModal } = useCleanSavar();
-
-  const isApprovedAdmin = React.useMemo(() => {
-    if (!profile?.user) return false;
-    return (
-      allowedRoles?.includes('admin') &&
-      (isAllowedDevEmail(profile.user.email) ||
-        isUserApprovedAdmin(profile.user.phone, profile.user.email))
-    );
-  }, [profile, allowedRoles]);
-
-  React.useEffect(() => {
-    if (isApprovedAdmin && profile?.user && profile.user.role !== 'admin' && session) {
-      const elevatedSession = {
-        ...session,
-        profile: {
-          ...session.profile,
-          user: {
-            ...session.profile.user,
-            role: 'admin' as UserRole,
-          },
-        },
-      };
-      void applyAuthSession(elevatedSession);
-    }
-  }, [isApprovedAdmin, profile, session, applyAuthSession]);
+  const { authReady, profile, openAuthModal } = useCleanSavar();
 
   if (!authReady) {
     return (
@@ -90,8 +64,7 @@ export function AuthGateCard({
   }
 
   const currentRole = profile.user.role;
-  const roleAllowed =
-    !allowedRoles || allowedRoles.includes(currentRole) || isApprovedAdmin;
+  const roleAllowed = !allowedRoles || allowedRoles.includes(currentRole);
 
   if (!roleAllowed) {
     const allowedText = allowedRoles.map((r) => ROLE_LABELS_BN[r]).join(' / ');
@@ -108,37 +81,14 @@ export function AuthGateCard({
               এই অংশটি শুধুমাত্র {allowedText} অ্যাকাউন্টের জন্য নির্ধারিত
             </h2>
             <p className="max-w-2xl text-sm text-[#475569]">
-              আপনি বর্তমানে <strong>{profile.user.full_name}</strong> ({ROLE_LABELS_BN[currentRole]}) হিসেবে সাইন ইন আছেন। অনুমোদিত মোবাইল নম্বর দিয়ে OTP লগইন করুন অথবা আপনার নিজস্ব সেবা পোর্টালে ফিরে যান।
+              আপনি বর্তমানে <strong>{profile.user.full_name}</strong> ({ROLE_LABELS_BN[currentRole]}) হিসেবে সাইন ইন আছেন। অনুমোদিত {allowedText} অ্যাকাউন্ট দিয়ে সাইন ইন করুন অথবা আপনার নিজস্ব সেবা পোর্টালে ফিরে যান।
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap gap-2">
-            {allowedRoles?.includes('admin') && isApprovedAdmin ? (
-              <Button
-                type="button"
-                variant="primary"
-                onClick={async () => {
-                  if (session) {
-                    const elevatedSession = {
-                      ...session,
-                      profile: {
-                        ...session.profile,
-                        user: {
-                          ...session.profile.user,
-                          role: 'admin' as UserRole,
-                        },
-                      },
-                    };
-                    await applyAuthSession(elevatedSession);
-                  }
-                }}
-              >
-                পৌর অ্যাডমিন মোডে স্যুইচ করুন
-              </Button>
-            ) : null}
             <Button
               type="button"
               variant="secondary"
-              onClick={() => openAuthModal(`${allowedText} অ্যাকাউন্টে স্যুইচ করতে OTP দিয়ে লগইন করুন।`)}
+              onClick={() => openAuthModal(`${allowedText} অ্যাকাউন্টে স্যুইচ করতে সাইন-ইন করুন।`)}
             >
               অন্য অ্যাকাউন্টে লগইন
             </Button>

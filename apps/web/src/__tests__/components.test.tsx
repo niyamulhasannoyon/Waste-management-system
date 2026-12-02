@@ -41,6 +41,8 @@ vi.mock('@/lib/firebase-client', () => ({
       email: 'user@example.com',
     },
   }),
+  createRecaptchaVerifier: vi.fn().mockReturnValue({ clear: vi.fn() }),
+  sendFirebasePhoneOtp: vi.fn(),
   isFirebaseClientConfigured: () => true,
   signOutFirebaseUser: vi.fn(),
   subscribeToFirebaseUser: vi.fn().mockReturnValue(() => {}),
@@ -121,9 +123,9 @@ describe('Clean Savar interactive web workflows', () => {
     mockSession = null;
   });
 
-  it('validates required name & phone number and logs in with Google', async () => {
+  it('validates required phone number and signs in via Firebase Google auth', async () => {
     const verified = buildSession('citizen');
-    mockLoginWithGoogleAuth.mockResolvedValueOnce(verified);
+    mockLoginWithFirebaseToken.mockResolvedValueOnce(verified);
 
     render(<OtpAuthPanel />);
 
@@ -138,15 +140,13 @@ describe('Clean Savar interactive web workflows', () => {
     expect(screen.getByText(/সঠিক.*বাংলাদেশি মোবাইল নম্বর/)).toBeInTheDocument();
 
     fireEvent.change(nameInput, { target: { value: 'রাফি আহমেদ' } });
-    fireEvent.change(phoneInput, { target: { value: '01715883210' } });
     fireEvent.click(screen.getByRole('button', { name: /Google দিয়ে সাইন-ইন/ }));
 
     await waitFor(() => {
-      expect(mockLoginWithGoogleAuth).toHaveBeenCalledWith(
+      expect(mockLoginWithFirebaseToken).toHaveBeenCalledWith(
         expect.objectContaining({
-          phone: '01715-883210',
+          idToken: 'mock-google-id-token',
           fullName: 'রাফি আহমেদ',
-          role: 'citizen',
         }),
       );
       expect(mockApplyAuthSession).toHaveBeenCalledWith(verified);
@@ -262,17 +262,37 @@ describe('Clean Savar interactive web workflows', () => {
     });
   });
 
-  it('renders clean login panel without clutter and validates mobile number', async () => {
+  it('renders clean login panel without clutter and validates mobile number on OTP submit', async () => {
     render(<OtpAuthPanel />);
     expect(screen.queryByText(/জরুরী নোটিশ: SMS OTP সাময়িক স্থগিত/)).not.toBeInTheDocument();
     expect(screen.queryByText(/যান্ত্রিক ত্রুটি/)).not.toBeInTheDocument();
     expect(screen.queryByText(/টেস্ট প্রি-ফিল/)).not.toBeInTheDocument();
     expect(screen.queryByText(/নিরাপদ Google অথেনটিকেশন নীতি/)).not.toBeInTheDocument();
 
-    // Clicking Google login with empty phone triggers validation error
-    fireEvent.click(screen.getByRole('button', { name: /Google দিয়ে সাইন-ইন/ }));
+    // Submitting OTP form with empty phone triggers validation error
+    fireEvent.click(screen.getByRole('button', { name: /মোবাইলে OTP পাঠান/ }));
     await waitFor(() => {
       expect(screen.getAllByText(/সঠিক.*মোবাইল নম্বর/)[0]).toBeInTheDocument();
+    });
+  });
+
+  it('never forwards client-selected roles when authenticating via Firebase Google sign-in', async () => {
+    const verified = buildSession('citizen');
+    mockLoginWithFirebaseToken.mockResolvedValueOnce(verified);
+
+    render(<OtpAuthPanel initialRole="admin" />);
+
+    fireEvent.change(screen.getByLabelText(/আপনার পূর্ণ নাম/), {
+      target: { value: 'নাগরিক টেস্ট' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Google দিয়ে সাইন-ইন/ }));
+
+    await waitFor(() => {
+      expect(mockLoginWithFirebaseToken).toHaveBeenCalledWith(
+        expect.not.objectContaining({
+          role: 'admin',
+        }),
+      );
     });
   });
 

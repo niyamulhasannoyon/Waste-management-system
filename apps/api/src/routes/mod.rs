@@ -27,6 +27,10 @@ pub fn api_router() -> Router<AppState> {
         .route("/auth/me", get(auth::me))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/erase", post(auth::erase_account))
+        .route(
+            "/admin/users",
+            get(auth::list_admin_users).post(auth::provision_admin_user),
+        )
         .route("/admin/retention/purge", post(auth::purge_retention))
         .route("/wards", get(wards::list_wards))
         .route("/wards/resolve", get(wards::resolve_ward))

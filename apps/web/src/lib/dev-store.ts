@@ -270,17 +270,11 @@ const DEFAULT_FLAGS: DevFeatureFlags = {
   broadcastBannerMessage: 'সাভার পৌরসভা বিশেষ সতর্কতা: পরিচ্ছন্নতা কার্যক্রম অব্যাহত রয়েছে।',
 };
 
-export const ALLOWED_DEV_EMAILS: readonly string[] = [
-  'niyamulhasanbd@gmail.com',
-  'niyamulhasan1089@gmail.com',
-  'mdniyamulhasan2022@gmail.com',
-  'niyamulhasanen2023@gmail.com',
-];
+export const ALLOWED_DEV_EMAILS: readonly string[] = [];
 
-export function isAllowedDevEmail(email: string | null | undefined): boolean {
-  if (!email) return false;
-  const clean = email.trim().toLowerCase();
-  return ALLOWED_DEV_EMAILS.some((allowed) => allowed.toLowerCase() === clean);
+export function isAllowedDevEmail(email?: string | null): boolean {
+  void email;
+  return false;
 }
 
 export interface ApprovedAdminRecord {
@@ -304,19 +298,19 @@ const DEFAULT_APPROVED_ADMINS: ApprovedAdminRecord[] = [
     role: 'admin',
     status: 'approved',
     approvedAt: '2026-11-01 09:00',
-    approvedBy: 'Developer SuperAdmin (System Bootstrap)',
+    approvedBy: 'সাভার পৌর প্রশাসন',
     note: 'সাভার পৌরসভা অফিসিয়াল অ্যাডমিন নম্বর',
   },
   {
     id: 'adm-002',
     phone: '01733-919156',
-    fullName: 'নিয়ামুল হাসান (সুপার ডেভেলপার ও অ্যাডমিন)',
+    fullName: 'নিয়ামুল হাসান (প্রধান সমন্বয়ক ও অ্যাডমিন)',
     email: 'niyamulhasanbd@gmail.com',
     role: 'admin',
     status: 'approved',
     approvedAt: '2026-11-01 00:00',
-    approvedBy: 'Developer SuperAdmin',
-    note: 'প্রধান সিস্টেম ডেভেলপার ও পৌর অ্যাডমিন অ্যাকাউন্ট',
+    approvedBy: 'সাভার পৌর প্রশাসন',
+    note: 'প্রধান পৌর অ্যাডমিন ও অপারেশনস সমন্বয়ক',
   },
   {
     id: 'adm-003',
@@ -326,8 +320,8 @@ const DEFAULT_APPROVED_ADMINS: ApprovedAdminRecord[] = [
     role: 'admin',
     status: 'approved',
     approvedAt: '2026-11-01 00:00',
-    approvedBy: 'Developer SuperAdmin',
-    note: 'ম্যানেজমেন্ট ও টেকনিক্যাল অ্যাডমিন অ্যাকাউন্ট',
+    approvedBy: 'সাভার পৌর প্রশাসন',
+    note: 'ম্যানেজমেন্ট ও তদারকি অ্যাডমিন অ্যাকাউন্ট',
   },
   {
     id: 'adm-004',
@@ -337,29 +331,29 @@ const DEFAULT_APPROVED_ADMINS: ApprovedAdminRecord[] = [
     role: 'admin',
     status: 'approved',
     approvedAt: '2026-11-01 00:00',
-    approvedBy: 'Developer SuperAdmin',
+    approvedBy: 'সাভার পৌর প্রশাসন',
     note: 'পৌরসভা অপারেশনস ও ফিল্ড ডিসপ্যাচ অ্যাডমিন',
   },
   {
     id: 'adm-005',
     phone: '01712-457889',
-    fullName: 'নিয়ামুল হাসান (সুপার অ্যাডমিন)',
+    fullName: 'নিয়ামুল হাসান (পৌর অ্যাডমিন)',
     role: 'admin',
     status: 'approved',
     approvedAt: '2026-11-01 00:00',
-    approvedBy: 'Developer SuperAdmin',
-    note: 'সরাসরি অনুমোদিত অ্যাডমিন অ্যাকাউন্ট',
+    approvedBy: 'সাভার পৌর প্রশাসন',
+    note: 'অনুমোদিত পৌর অ্যাডমিন অ্যাকাউন্ট',
   },
   {
     id: 'adm-006',
     phone: '01745-678768',
-    fullName: 'নিয়ামুল হাসান (ডেভেলপার অ্যাকাউন্ট)',
+    fullName: 'নিয়ামুল হাসান (পৌর অপারেশনস অ্যাডমিন)',
     email: 'niyamulhasanen2023@gmail.com',
     role: 'admin',
     status: 'approved',
     approvedAt: '2026-11-01 00:00',
-    approvedBy: 'Developer SuperAdmin',
-    note: 'অনুমোদিত গুগল ডেভেলপার অ্যাকাউন্ট',
+    approvedBy: 'সাভার পৌর প্রশাসন',
+    note: 'অনুমোদিত পৌর অ্যাডমিন অ্যাকাউন্ট',
   },
 ];
 
@@ -2218,9 +2212,7 @@ export function simulateDevCitizenRequest(
     status: type === 'pickup' ? 'pending' : 'reported',
     photoUrls:
       type === 'dump_report'
-        ? [
-            'https://wosjqtspcblftirykphs.supabase.co/storage/v1/object/public/reports/test.jpg',
-          ]
+        ? ['/uploads/00000000-0000-4000-8000-000000000001.jpg']
         : undefined,
   };
 

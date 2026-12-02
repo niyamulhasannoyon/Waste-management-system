@@ -6,7 +6,7 @@ use axum::{
 use uuid::Uuid;
 
 use crate::{
-    auth::{require_role, Role},
+    auth::{require_role, AdminUser, Role},
     db::{ensure_ward_exists, AppState},
     error::{AppError, ErrorBody},
     models::partner::{ClaimLotRequest, CreateLotRequest, ListLotsQuery, RecyclableLotRecord},
@@ -128,12 +128,10 @@ pub async fn list_lots(
     )
 )]
 pub async fn create_lot(
+    AdminUser(_admin): AdminUser,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(payload): Json<CreateLotRequest>,
 ) -> Result<(StatusCode, Json<RecyclableLotRecord>), AppError> {
-    let _admin = require_role(&state, &headers, &[Role::Admin]).await?;
-
     ensure_ward_exists(&state.pool, payload.ward_id).await?;
     if !VALID_MATERIALS.contains(&payload.material_type.as_str()) {
         return Err(AppError::validation(

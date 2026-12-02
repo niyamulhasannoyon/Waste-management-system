@@ -3,8 +3,8 @@ use clean_savar_api::db::init_pool;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     dotenvy::dotenv().ok();
-    let database_url = std::env::var("DATABASE_URL")
-        .expect("DATABASE_URL environment variable must be set");
+    let database_url =
+        std::env::var("DATABASE_URL").expect("DATABASE_URL environment variable must be set");
 
     println!("Connecting to database and applying migrations...");
     let pool = init_pool(&database_url).await?;

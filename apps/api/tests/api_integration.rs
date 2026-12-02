@@ -1,7 +1,20 @@
+use axum::{
+    http::{header, HeaderValue},
+    response::IntoResponse,
+    routing::get,
+    Router,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use clean_savar_api::{build_router, config::AppConfig, db::AppState};
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, PgPool};
-use std::{collections::HashMap, net::SocketAddr, path::PathBuf};
+use std::{
+    collections::HashMap,
+    io::Write as _,
+    net::SocketAddr,
+    path::PathBuf,
+    process::{Command, Stdio},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -288,8 +301,8 @@ async fn otp_rbac_pickup_masking_and_account_erasure_work_end_to_end() {
     let phone = format!("017{:08}", (uniq % 80_000_000) + 10_000_000);
     let formatted_phone = format!("{}-{}", &phone[..5], &phone[5..]);
 
-    // 1. Public OTP login attempts to pass role="collector"; server must never grant staff roles.
-    let login = send_http(
+    // 1. Public OTP login rejects privileged role requests (`role="collector"` -> 403).
+    let rejected_login = send_http(
         server.addr,
         "POST",
         "/api/v1/auth/otp-login",
@@ -300,6 +313,22 @@ async fn otp_rbac_pickup_masking_and_account_erasure_work_end_to_end() {
             "full_name": "Integration Citizen",
             "ward_id": 1,
             "role": "collector"
+        })),
+    )
+    .await;
+    assert_eq!(rejected_login.status, 403);
+
+    // 1b. Citizen OTP login succeeds in explicit dev test mode (`otp_dev_mode=true`).
+    let login = send_http(
+        server.addr,
+        "POST",
+        "/api/v1/auth/otp-login",
+        None,
+        None,
+        Some(json!({
+            "phone": phone,
+            "full_name": "Integration Citizen",
+            "ward_id": 1
         })),
     )
     .await;
@@ -483,58 +512,205 @@ async fn phone_login_verifies_firebase_token_and_issues_session() {
     let Some(pool) = setup_test_db().await else {
         return;
     };
-    let server = spawn_test_server(pool).await;
 
-    let login_payload = json!({
-        "idToken": "dev_token:+8801715883210:firebase-uid-test-1",
-        "full_name": "সাভার নাগরিক",
-        "ward_id": 1
+    let pem_path = std::env::temp_dir().join(format!(
+        "cs-it-rsa-{}-{}.pem",
+        std::process::id(),
+        Uuid::new_v4()
+    ));
+    let gen = Command::new("openssl")
+        .args(["genrsa", "-out", pem_path.to_str().unwrap(), "2048"])
+        .stderr(Stdio::null())
+        .status()
+        .expect("openssl genrsa");
+    assert!(gen.success());
+
+    let mod_out = Command::new("openssl")
+        .args([
+            "rsa",
+            "-in",
+            pem_path.to_str().unwrap(),
+            "-modulus",
+            "-noout",
+        ])
+        .output()
+        .expect("openssl modulus");
+    assert!(mod_out.status.success());
+    let mod_str = String::from_utf8(mod_out.stdout).unwrap();
+    let hex_mod = mod_str.trim().strip_prefix("Modulus=").unwrap();
+    let mod_bytes: Vec<u8> = (0..hex_mod.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex_mod[i..i + 2], 16).unwrap())
+        .collect();
+    let n_b64 = URL_SAFE_NO_PAD.encode(&mod_bytes);
+    let e_b64 = URL_SAFE_NO_PAD.encode([0x01u8, 0x00, 0x01]);
+
+    let jwks_body = json!({
+        "keys": [{
+            "kty": "RSA",
+            "alg": "RS256",
+            "use": "sig",
+            "kid": "it-kid-1",
+            "n": n_b64,
+            "e": e_b64
+        }]
     })
     .to_string();
+    let jwks_app = Router::new().route(
+        "/jwks",
+        get(move || {
+            let body = jwks_body.clone();
+            async move {
+                (
+                    [(
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static("application/json"),
+                    )],
+                    body,
+                )
+                    .into_response()
+            }
+        }),
+    );
+    let jwks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let jwks_addr = jwks_listener.local_addr().unwrap();
+    let jwks_task = tokio::spawn(async move {
+        let _ = axum::serve(jwks_listener, jwks_app).await;
+    });
+
+    let upload_dir =
+        std::env::temp_dir().join(format!("clean-savar-it-uploads-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&upload_dir).expect("create temp upload directory");
+
+    let cfg = AppConfig {
+        app_env: "production".to_string(),
+        database_url: String::new(),
+        bind_addr: "127.0.0.1:0".to_string(),
+        upload_dir: upload_dir.to_string_lossy().into_owned(),
+        public_upload_base_url: "https://cdn.cleansavar.example/uploads".to_string(),
+        max_upload_bytes: 5 * 1024 * 1024,
+        cors_allowed_origins: vec!["https://clean-savar.example".to_string()],
+        trusted_proxy_ips: vec![],
+        auth_secret: "integration-test-auth-secret-minimum-32-chars-2026".to_string(),
+        otp_dev_mode: false,
+        otp_ttl_seconds: 300,
+        session_ttl_seconds: 3600,
+        duplicate_radius_meters: 50.0,
+        nearby_default_radius_meters: 5000.0,
+        admin_bootstrap_phones: vec![],
+        firebase_project_id: "clean-savar".to_string(),
+    };
+    let state =
+        AppState::from_parts_with_jwks_url(pool.clone(), &cfg, &format!("http://{jwks_addr}/jwks"));
+    let app = build_router(state, &cfg);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+
+    let uniq = Uuid::new_v4().as_u128();
+    let phone_raw = format!("017{:08}", (uniq % 80_000_000) + 10_000_000);
+    let formatted_phone = format!("{}-{}", &phone_raw[..5], &phone_raw[5..]);
+    let now = chrono::Utc::now().timestamp();
+    let header_b64 = URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&json!({ "alg": "RS256", "typ": "JWT", "kid": "it-kid-1" })).unwrap(),
+    );
+    let payload_b64 = URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&json!({
+            "sub": "firebase-uid-test-1",
+            "aud": "clean-savar",
+            "iss": "https://securetoken.google.com/clean-savar",
+            "exp": now + 3600,
+            "iat": now - 5,
+            "auth_time": now - 5,
+            "phone_number": format!("+88{phone_raw}"),
+            "firebase": {
+                "identities": { "phone": [format!("+88{phone_raw}")] },
+                "sign_in_provider": "phone"
+            }
+        }))
+        .unwrap(),
+    );
+    let signing_input = format!("{header_b64}.{payload_b64}");
+    let mut child = Command::new("openssl")
+        .args(["dgst", "-sha256", "-sign", pem_path.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(signing_input.as_bytes())
+        .unwrap();
+    let sig_out = child.wait_with_output().unwrap();
+    let signed_id_token = format!(
+        "{signing_input}.{}",
+        URL_SAFE_NO_PAD.encode(&sig_out.stdout)
+    );
 
     // Test /api/v1/auth/phone-login
     let res = send_http(
-        server.addr,
+        addr,
         "POST",
         "/api/v1/auth/phone-login",
-        Some(&login_payload),
         None,
         None,
+        Some(json!({
+            "idToken": signed_id_token,
+            "full_name": "সাভার নাগরিক",
+            "ward_id": 1
+        })),
     )
     .await;
 
-    assert_eq!(res.status, 200);
+    assert_eq!(res.status, 200, "phone-login failed: {}", res.body);
     let body = res.json();
     assert_eq!(body["token_type"], "Bearer");
     let access_token = body["access_token"].as_str().expect("access_token");
     assert!(!access_token.is_empty());
     assert_eq!(body["token"].as_str(), Some(access_token));
-    assert_eq!(body["profile"]["user"]["phone"], "01715-883210");
+    assert_eq!(body["profile"]["user"]["phone"], formatted_phone);
     assert_eq!(body["profile"]["user"]["full_name"], "সাভার নাগরিক");
 
     // Test /api/v1/auth/me with the issued session token
     let me_res = send_http(
-        server.addr,
+        addr,
         "GET",
         "/api/v1/auth/me",
+        Some(access_token),
         None,
-        Some(&format!("Bearer {access_token}")),
         None,
     )
     .await;
 
     assert_eq!(me_res.status, 200);
     let me_body = me_res.json();
-    assert_eq!(me_body["user"]["phone"], "01715-883210");
+    assert_eq!(me_body["user"]["phone"], formatted_phone);
 
     // Clean up
     let user_id = Uuid::parse_str(body["profile"]["user"]["id"].as_str().unwrap()).unwrap();
+    let _ = sqlx::query("DELETE FROM audit_logs WHERE actor_user_id = $1 OR entity_id = $1")
+        .bind(user_id)
+        .execute(&pool)
+        .await;
     let _ = sqlx::query("DELETE FROM auth_sessions WHERE user_id = $1")
         .bind(user_id)
-        .execute(&server.pool)
+        .execute(&pool)
         .await;
     let _ = sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(user_id)
-        .execute(&server.pool)
+        .execute(&pool)
         .await;
+
+    server_task.abort();
+    jwks_task.abort();
+    let _ = std::fs::remove_file(&pem_path);
+    let _ = std::fs::remove_dir_all(&upload_dir);
 }

@@ -10,6 +10,7 @@ use crate::{auth::RateLimiter, config::AppConfig, error::AppError};
 #[derive(Clone)]
 pub struct AppState {
     pub pool: PgPool,
+    pub is_production: bool,
     pub upload_dir: String,
     pub public_upload_base_url: String,
     pub max_upload_bytes: usize,
@@ -27,14 +28,20 @@ pub struct AppState {
 
 impl AppState {
     pub fn from_parts(pool: PgPool, cfg: &AppConfig) -> Self {
+        Self::from_parts_with_jwks_url(pool, cfg, crate::firebase_auth::GOOGLE_JWKS_URL)
+    }
+
+    pub fn from_parts_with_jwks_url(pool: PgPool, cfg: &AppConfig, jwks_url: &str) -> Self {
         let normalized_admins = cfg
             .admin_bootstrap_phones
             .iter()
             .filter_map(|p| normalize_bd_phone(p).ok())
             .collect();
+        let is_production = cfg.is_production();
 
         Self {
-            pool,
+            pool: pool.clone(),
+            is_production,
             upload_dir: cfg.upload_dir.clone(),
             public_upload_base_url: cfg.public_upload_base_url.clone(),
             max_upload_bytes: cfg.max_upload_bytes,
@@ -46,9 +53,11 @@ impl AppState {
             duplicate_radius_meters: cfg.duplicate_radius_meters,
             nearby_default_radius_meters: cfg.nearby_default_radius_meters,
             admin_bootstrap_phones: normalized_admins,
-            rate_limiter: RateLimiter::default(),
-            firebase_verifier: crate::firebase_auth::FirebaseVerifier::from_project_id_or_env(
-                Some(&cfg.firebase_project_id),
+            rate_limiter: RateLimiter::postgres(pool),
+            firebase_verifier: crate::firebase_auth::FirebaseVerifier::with_jwks_url(
+                &cfg.firebase_project_id,
+                jwks_url,
+                is_production,
             ),
         }
     }
@@ -177,7 +186,8 @@ pub fn validate_coords(lat: f64, lng: f64) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Validate that submitted photo URLs belong strictly to our sanitized `/uploads/<uuid>.(jpg|png|webp)` or Supabase Storage store.
+/// Validate that submitted photo URLs belong strictly to the configured upload base URL
+/// or relative `/uploads/<uuid>.(jpg|png|webp)` path (no hardcoded third-party buckets).
 pub fn validate_uploaded_photo_url(
     raw: &str,
     public_upload_base_url: &str,
@@ -190,18 +200,18 @@ pub fn validate_uploaded_photo_url(
         ));
     }
 
-    const SUPABASE_CDN_PREFIX: &str =
-        "https://wosjqtspcblftirykphs.supabase.co/storage/v1/object/public/reports";
-
-    let base = public_upload_base_url.trim_end_matches('/');
-    let (file_part, is_supabase_cdn) = if let Some(rest) =
-        trimmed.strip_prefix(SUPABASE_CDN_PREFIX).and_then(|s| s.strip_prefix('/'))
-    {
+    let base = public_upload_base_url.trim().trim_end_matches('/');
+    let (file_part, is_relative) = if let Some(rest) = trimmed.strip_prefix("/uploads/") {
         (rest, true)
-    } else if let Some(rest) = trimmed.strip_prefix("/uploads/") {
-        (rest, false)
-    } else if let Some(rest) = trimmed.strip_prefix(base).and_then(|s| s.strip_prefix('/')) {
-        (rest, base.contains("supabase.co"))
+    } else if !base.is_empty() {
+        if let Some(rest) = trimmed.strip_prefix(base).and_then(|s| s.strip_prefix('/')) {
+            (rest, false)
+        } else {
+            return Err(AppError::validation(
+                "Photo URL must reference an uploaded server asset.",
+                "শুধুমাত্র এই পোর্টালে আপলোড করা ছবির লিংক গ্রহণযোগ্য।",
+            ));
+        }
     } else {
         return Err(AppError::validation(
             "Photo URL must reference an uploaded server asset.",
@@ -226,12 +236,10 @@ pub fn validate_uploaded_photo_url(
         ));
     }
 
-    if is_supabase_cdn || base.contains("supabase.co") {
-        Ok(format!("{SUPABASE_CDN_PREFIX}/{file_part}"))
-    } else if base.starts_with("http") {
-        Ok(format!("{base}/{file_part}"))
-    } else {
+    if is_relative {
         Ok(format!("/uploads/{file_part}"))
+    } else {
+        Ok(format!("{base}/{file_part}"))
     }
 }
 
@@ -310,11 +318,10 @@ pub async fn notify_admins(
     entity_type: &str,
     entity_id: Uuid,
 ) -> Result<(), AppError> {
-    let admin_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT id FROM users WHERE role = 'admin' AND is_verified = TRUE"#,
-    )
-    .fetch_all(&mut **tx)
-    .await?;
+    let admin_ids: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT id FROM users WHERE role = 'admin' AND is_verified = TRUE"#)
+            .fetch_all(&mut **tx)
+            .await?;
 
     for admin_id in admin_ids {
         sqlx::query(

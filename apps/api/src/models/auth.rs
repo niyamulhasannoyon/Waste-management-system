@@ -131,3 +131,36 @@ pub struct RetentionPurgeResponse {
     pub anonymized_pickups: i64,
     pub anonymized_reports: i64,
 }
+
+#[derive(Debug, Deserialize, Default, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AdminListUsersQuery {
+    pub role: Option<String>,
+    pub q: Option<String>,
+    pub page: Option<i64>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AdminProvisionUserRequest {
+    pub phone: String,
+    pub full_name: String,
+    pub role: String,
+    pub ward_id: Option<i16>,
+    pub email: Option<String>,
+    pub vehicle_id: Option<Uuid>,
+    pub partner_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize, FromRow, ToSchema)]
+pub struct AdminUserRecord {
+    pub id: Uuid,
+    pub phone: String,
+    pub full_name: String,
+    pub email: Option<String>,
+    pub role: String,
+    pub ward_id: Option<i16>,
+    pub is_verified: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}

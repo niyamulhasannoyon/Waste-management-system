@@ -8,28 +8,34 @@ use uuid::Uuid;
 
 use crate::{
     auth::{
-        constant_time_eq, extract_client_ip, generate_otp_code, generate_session_token,
-        hmac_hash_hex, require_auth, require_role, Role,
+        constant_time_eq, extract_client_ip, extract_device_bucket, generate_otp_code,
+        generate_session_token, hmac_hash_hex, require_auth, require_client_ip, AdminUser, Role,
     },
-    db::{ensure_ward_exists, mask_phone, normalize_bd_phone, record_audit_log, AppState},
+    db::{
+        ensure_ward_exists, escape_ilike_pattern, mask_phone, normalize_bd_phone, record_audit_log,
+        AppState,
+    },
     error::{AppError, ErrorBody},
+    firebase_auth::FirebaseClaims,
     models::auth::{
-        AccountEraseResponse, AuthenticatedProfile, FirebaseLoginRequest, OtpLoginRequest,
-        OtpLoginResponse, OtpVerifyRequest, OtpVerifyResponse, PhoneLoginRequest,
-        RetentionPurgeQuery, RetentionPurgeResponse, UserRecord,
+        AccountEraseResponse, AdminListUsersQuery, AdminProvisionUserRequest, AdminUserRecord,
+        AuthenticatedProfile, FirebaseLoginRequest, OtpLoginRequest, OtpLoginResponse,
+        OtpVerifyRequest, OtpVerifyResponse, PhoneLoginRequest, RetentionPurgeQuery,
+        RetentionPurgeResponse, UserRecord,
     },
 };
 
 /// `POST /api/v1/auth/otp-login`
-/// Rate-limited phone OTP request. Does not mutate verified user records before OTP proof.
+/// Development-only passwordless OTP challenge. Disabled in production (use Firebase Phone Auth).
 #[utoipa::path(
     post,
     path = "/api/v1/auth/otp-login",
     tag = "Auth",
     request_body = OtpLoginRequest,
     responses(
-        (status = 200, description = "OTP issued", body = OtpLoginResponse),
+        (status = 200, description = "OTP issued (dev only)", body = OtpLoginResponse),
         (status = 400, description = "Invalid phone or ward", body = ErrorBody),
+        (status = 403, description = "Disabled in production", body = ErrorBody),
         (status = 429, description = "Rate limit exceeded", body = ErrorBody)
     )
 )]
@@ -38,11 +44,28 @@ pub async fn otp_login(
     headers: HeaderMap,
     Json(payload): Json<OtpLoginRequest>,
 ) -> Result<(StatusCode, Json<OtpLoginResponse>), AppError> {
-    let ip = extract_client_ip(&headers);
+    let ip = require_client_ip(&headers)?;
+    state
+        .rate_limiter
+        .check("otp_login_global", 200, 900)
+        .await?;
     state
         .rate_limiter
         .check(&format!("otp_login_ip:{ip}"), 20, 900)
         .await?;
+    if let Some(dev) = extract_device_bucket(&headers) {
+        state
+            .rate_limiter
+            .check(&format!("otp_login_dev:{dev}"), 10, 900)
+            .await?;
+    }
+
+    if state.is_production || !state.otp_dev_mode {
+        return Err(AppError::forbidden(
+            "Passwordless SMS OTP is disabled; authenticate with Firebase Phone Auth.",
+            "সরাসরি এসএমএস ওটিপি বন্ধ আছে; অনুগ্রহ করে ফায়ারবেস ফোন যাচাই ব্যবহার করুন।",
+        ));
+    }
 
     let phone = normalize_bd_phone(&payload.phone)?;
     state
@@ -70,25 +93,18 @@ pub async fn otp_login(
         }
     }
 
-    let pending_role = match payload.role.as_deref().map(str::trim) {
-        None | Some("") | Some("citizen") => Some("citizen".to_string()),
-        Some("collector") | Some("admin") | Some("partner") => {
+    if let Some(ref r) = payload.role {
+        let trimmed = r.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("citizen") {
             return Err(AppError::forbidden(
                 "Privileged accounts cannot self-register via public OTP.",
-                "কালেক্টর, অ্যাডমিন বা পার্টনার অ্যাকাউন্ট অনুমোদিত ফোন নম্বর দিয়ে লগইন করতে হবে।",
+                "কালেক্টর, অ্যাডমিন বা পার্টনার অ্যাকাউন্ট অনুমোদিতভাবে নির্ধারিত হতে হবে।",
             ));
         }
-        Some(_) => {
-            return Err(AppError::validation(
-                "Invalid role.",
-                "সঠিক ব্যবহারকারীর ধরন নির্বাচন করুন।",
-            ));
-        }
-    };
+    }
 
     let mut tx = state.pool.begin().await?;
 
-    // Cooldown: prevent spamming or immediately re-issuing fresh OTPs after exhausting attempts.
     let recent_otp: Option<Uuid> = sqlx::query_scalar(
         r#"
         SELECT id
@@ -109,7 +125,6 @@ pub async fn otp_login(
         ));
     }
 
-    // Retire expired/old challenges and clean stale expired rows.
     sqlx::query(
         "UPDATE otp_codes SET consumed_at = NOW() WHERE phone = $1 AND consumed_at IS NULL",
     )
@@ -128,14 +143,13 @@ pub async fn otp_login(
     sqlx::query(
         r#"
         INSERT INTO otp_codes (phone, otp_hash, pending_full_name, pending_ward_id, pending_role, expires_at)
-        VALUES ($1, $2, $3, $4, $5, $6)
+        VALUES ($1, $2, $3, $4, 'citizen', $5)
         "#,
     )
     .bind(&phone)
     .bind(&otp_hash)
     .bind(&pending_full_name)
     .bind(payload.ward_id)
-    .bind(&pending_role)
     .bind(expires_at)
     .execute(&mut *tx)
     .await?;
@@ -143,7 +157,7 @@ pub async fn otp_login(
     tx.commit().await?;
     tracing::info!(
         phone = %crate::db::mask_phone(&phone),
-        "issued HMAC-hashed OTP challenge"
+        "issued dev-only HMAC-hashed OTP challenge"
     );
 
     Ok((
@@ -158,113 +172,133 @@ pub async fn otp_login(
     ))
 }
 
-/// Helper function to atomically resolve user role, insert/update user record,
-/// link collector vehicle / partner, create a hashed Bearer session, and record audit log.
-pub(crate) async fn create_verified_user_session(
-    state: &AppState,
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    phone: &str,
+struct VerifiedSessionInput<'a> {
+    phone: &'a str,
     full_name: Option<String>,
     ward_id: Option<i16>,
-    ip: &str,
-    audit_action: &str,
-    requested_role: Option<&str>,
-    email: Option<&str>,
+    ip: &'a str,
+    audit_action: &'a str,
+    email: Option<&'a str>,
+}
+
+/// Atomically create/update verified citizen/existing user record (never changing existing roles),
+/// link existing pre-provisioned vehicle/partner rows for staff roles only, issue hashed Bearer session,
+/// and write an audit trail record.
+async fn create_verified_user_session(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    input: VerifiedSessionInput<'_>,
 ) -> Result<OtpVerifyResponse, AppError> {
-    let safe_ward_id = ward_id.filter(|&w| w > 0);
+    let safe_ward_id = input.ward_id.filter(|&w| w > 0);
     if let Some(w) = safe_ward_id {
         ensure_ward_exists(&state.pool, w).await?;
     }
 
-    let is_bootstrap_admin = state.admin_bootstrap_phones.iter().any(|p| p == phone)
-        || email.map(|e| {
-            let lower = e.to_lowercase();
-            lower.contains("niyamulhasan") || lower.contains("admin")
-        }).unwrap_or(false);
-
-    let existing_user_role: Option<String> =
-        sqlx::query_scalar("SELECT role FROM users WHERE phone = $1")
-            .bind(phone)
+    let existing_role: Option<String> =
+        sqlx::query_scalar("SELECT role FROM users WHERE phone = $1 AND anonymized_at IS NULL")
+            .bind(input.phone)
             .fetch_optional(&mut **tx)
             .await?;
 
-    let is_vehicle_collector: bool = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM collector_vehicles WHERE driver_phone = $1 LIMIT 1",
-    )
-    .bind(phone)
-    .fetch_optional(&mut **tx)
-    .await?
-    .is_some();
+    // First-admin bootstrap: allowed ONLY if ADMIN_BOOTSTRAP_PHONES contains this verified phone
+    // AND no active verified admin exists yet in the database.
+    let mut bootstrap_granted = false;
+    let initial_insert_role = if state
+        .admin_bootstrap_phones
+        .iter()
+        .any(|p| p == input.phone)
+    {
+        let admin_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE role = 'admin' AND is_verified = TRUE AND anonymized_at IS NULL)",
+        )
+        .fetch_one(&mut **tx)
+        .await?;
 
-    let is_verified_partner: bool =
-        sqlx::query_scalar::<_, Uuid>("SELECT id FROM partners WHERE contact_phone = $1 LIMIT 1")
-            .bind(phone)
-            .fetch_optional(&mut **tx)
-            .await?
-            .is_some();
-
-    let req_role = requested_role.map(str::trim).unwrap_or("");
-    let resolved_role = if is_bootstrap_admin
-        || existing_user_role.as_deref() == Some("admin")
-        || (req_role == "admin" && is_bootstrap_admin)
-    {
-        Role::Admin.as_str()
-    } else if is_vehicle_collector
-        || existing_user_role.as_deref() == Some("collector")
-        || req_role == "collector"
-    {
-        Role::Collector.as_str()
-    } else if is_verified_partner
-        || existing_user_role.as_deref() == Some("partner")
-        || req_role == "partner"
-    {
-        Role::Partner.as_str()
+        if !admin_exists {
+            bootstrap_granted = true;
+            Role::Admin.as_str()
+        } else {
+            Role::Citizen.as_str()
+        }
     } else {
         Role::Citizen.as_str()
     };
 
-    let clean_name = full_name.unwrap_or_default();
+    let clean_name = input.full_name.unwrap_or_default();
 
-    let user = sqlx::query_as::<_, UserRecord>(
-        r#"
-        INSERT INTO users (phone, full_name, role, ward_id, email, is_verified)
-        VALUES ($1, $2, $3, $4, $5, TRUE)
-        ON CONFLICT (phone) DO UPDATE
-        SET full_name = CASE WHEN EXCLUDED.full_name <> '' THEN EXCLUDED.full_name ELSE users.full_name END,
-            ward_id = COALESCE(EXCLUDED.ward_id, users.ward_id),
-            role = EXCLUDED.role,
-            email = COALESCE(EXCLUDED.email, users.email),
-            is_verified = TRUE,
-            updated_at = NOW()
-        RETURNING id, phone, full_name, role, ward_id, is_verified, created_at
-        "#,
-    )
-    .bind(phone)
-    .bind(&clean_name)
-    .bind(resolved_role)
-    .bind(ward_id)
-    .bind(email)
-    .fetch_one(&mut **tx)
-    .await?;
-
-    // Link collector/partner records if unassigned.
-    let mut vehicle_id: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE collector_vehicles SET user_id = $1, updated_at = NOW() WHERE driver_phone = $2 AND (user_id IS NULL OR user_id = $1) RETURNING id",
-    )
-    .bind(user.id)
-    .bind(phone)
-    .fetch_optional(&mut **tx)
-    .await?;
-
-    if vehicle_id.is_none() && resolved_role == Role::Collector.as_str() {
-        // Link to an unassigned vehicle if available
-        vehicle_id = sqlx::query_scalar(
-            "UPDATE collector_vehicles SET user_id = $1, updated_at = NOW() WHERE id = (SELECT id FROM collector_vehicles WHERE user_id IS NULL LIMIT 1) RETURNING id",
+    // ON CONFLICT never modifies `users.role`: login cannot grant or escalate roles.
+    let user = if existing_role.is_some() {
+        sqlx::query_as::<_, UserRecord>(
+            r#"
+            UPDATE users
+            SET full_name = CASE WHEN $2 <> '' THEN $2 ELSE users.full_name END,
+                ward_id = COALESCE($3, users.ward_id),
+                email = COALESCE($4, users.email),
+                is_verified = TRUE,
+                updated_at = NOW()
+            WHERE phone = $1 AND anonymized_at IS NULL
+            RETURNING id, phone, full_name, role, ward_id, is_verified, created_at
+            "#,
         )
-        .bind(user.id)
-        .fetch_optional(&mut **tx)
+        .bind(input.phone)
+        .bind(&clean_name)
+        .bind(safe_ward_id)
+        .bind(input.email)
+        .fetch_one(&mut **tx)
+        .await?
+    } else {
+        sqlx::query_as::<_, UserRecord>(
+            r#"
+            INSERT INTO users (phone, full_name, role, ward_id, email, is_verified)
+            VALUES ($1, $2, $3, $4, $5, TRUE)
+            RETURNING id, phone, full_name, role, ward_id, is_verified, created_at
+            "#,
+        )
+        .bind(input.phone)
+        .bind(&clean_name)
+        .bind(initial_insert_role)
+        .bind(safe_ward_id)
+        .bind(input.email)
+        .fetch_one(&mut **tx)
+        .await?
+    };
+
+    if bootstrap_granted {
+        record_audit_log(
+            &mut **tx,
+            Some(user.id),
+            Some(user.role.as_str()),
+            "admin_bootstrap_granted",
+            Some("user"),
+            Some(user.id),
+            Some(input.ip),
+            serde_json::json!({ "masked_phone": mask_phone(input.phone) }),
+        )
         .await?;
     }
+
+    // Link pre-provisioned fleet/partner rows ONLY if user already holds that staff role.
+    let vehicle_id: Option<Uuid> = if user.role == Role::Collector.as_str() {
+        let linked: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM collector_vehicles WHERE user_id = $1 LIMIT 1")
+                .bind(user.id)
+                .fetch_optional(&mut **tx)
+                .await?;
+
+        if linked.is_some() {
+            linked
+        } else {
+            sqlx::query_scalar(
+                "UPDATE collector_vehicles SET user_id = $1, updated_at = NOW() WHERE driver_phone = $2 AND user_id IS NULL RETURNING id",
+            )
+            .bind(user.id)
+            .bind(input.phone)
+            .fetch_optional(&mut **tx)
+            .await?
+        }
+    } else {
+        None
+    };
 
     #[derive(sqlx::FromRow)]
     struct LinkedPartner {
@@ -272,13 +306,28 @@ pub(crate) async fn create_verified_user_session(
         organization_name: String,
     }
 
-    let partner = sqlx::query_as::<_, LinkedPartner>(
-        "UPDATE partners SET user_id = $1 WHERE contact_phone = $2 AND (user_id IS NULL OR user_id = $1) RETURNING id, organization_name",
-    )
-    .bind(user.id)
-    .bind(phone)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let partner: Option<LinkedPartner> = if user.role == Role::Partner.as_str() {
+        let linked = sqlx::query_as::<_, LinkedPartner>(
+            "SELECT id, organization_name FROM partners WHERE user_id = $1 LIMIT 1",
+        )
+        .bind(user.id)
+        .fetch_optional(&mut **tx)
+        .await?;
+
+        if linked.is_some() {
+            linked
+        } else {
+            sqlx::query_as::<_, LinkedPartner>(
+                "UPDATE partners SET user_id = $1 WHERE contact_phone = $2 AND user_id IS NULL RETURNING id, organization_name",
+            )
+            .bind(user.id)
+            .bind(input.phone)
+            .fetch_optional(&mut **tx)
+            .await?
+        }
+    } else {
+        None
+    };
 
     let token = generate_session_token();
     let token_hash = hmac_hash_hex(&state.auth_secret, &token);
@@ -304,11 +353,11 @@ pub(crate) async fn create_verified_user_session(
         &mut **tx,
         Some(user.id),
         Some(user.role.as_str()),
-        audit_action,
+        input.audit_action,
         Some("user"),
         Some(user.id),
-        Some(ip),
-        serde_json::json!({ "masked_phone": mask_phone(phone) }),
+        Some(input.ip),
+        serde_json::json!({ "masked_phone": mask_phone(input.phone) }),
     )
     .await?;
 
@@ -326,9 +375,116 @@ pub(crate) async fn create_verified_user_session(
     })
 }
 
+async fn resolve_verified_identity(
+    state: &AppState,
+    claims: &FirebaseClaims,
+    payload: &PhoneLoginRequest,
+    require_phone_provider: bool,
+) -> Result<(String, Option<String>), AppError> {
+    let provider = claims.sign_in_provider();
+
+    if require_phone_provider && provider != Some("phone") {
+        return Err(AppError::unauthorized(
+            "Phone sign-in provider is required for this endpoint.",
+            "এই লগইনের জন্য যাচাইকৃত মোবাইল ফোন প্রমাণীকরণ প্রয়োজন।",
+        ));
+    }
+
+    match provider {
+        Some("phone") => {
+            let raw_phone = claims.extract_phone_number().ok_or_else(|| {
+                AppError::unauthorized(
+                    "Verified token is missing phone_number claim.",
+                    "যাচাইকৃত টোকেনে মোবাইল নম্বর পাওয়া যায়নি।",
+                )
+            })?;
+            let phone = normalize_bd_phone(&raw_phone)?;
+
+            // If client supplied a phone string, ensure it never overrides or disagrees with the claim.
+            if let Some(ref client_phone) = payload.phone {
+                let trimmed = client_phone.trim();
+                if !trimmed.is_empty() {
+                    let normalized_client = normalize_bd_phone(trimmed)?;
+                    if normalized_client != phone {
+                        return Err(AppError::forbidden(
+                            "Provided phone does not match verified Firebase phone claim.",
+                            "প্রদত্ত মোবাইল নম্বর যাচাইকৃত ফায়ারবেস নম্বরের সাথে মিলছে না।",
+                        ));
+                    }
+                }
+            }
+
+            let verified_email = claims
+                .email
+                .as_deref()
+                .filter(|_| claims.email_verified == Some(true))
+                .map(|e| e.trim().to_ascii_lowercase())
+                .filter(|e| !e.is_empty());
+
+            Ok((phone, verified_email))
+        }
+        Some("google.com") => {
+            if claims.email_verified != Some(true) {
+                return Err(AppError::unauthorized(
+                    "Google account email is not verified.",
+                    "আপনার Google অ্যাকাউন্টের ইমেইল যাচাইকৃত নয়।",
+                ));
+            }
+            let email = claims
+                .email
+                .as_deref()
+                .map(|e| e.trim().to_ascii_lowercase())
+                .filter(|e| !e.is_empty())
+                .ok_or_else(|| {
+                    AppError::unauthorized(
+                        "Google token is missing verified email claim.",
+                        "Google টোকেনে যাচাইকৃত ইমেইল পাওয়া যায়নি।",
+                    )
+                })?;
+
+            // Never accept client-supplied phone numbers with a Google token.
+            if payload
+                .phone
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty())
+            {
+                return Err(AppError::forbidden(
+                    "Phone numbers cannot be claimed using a Google token; verify your phone via Firebase Phone Auth.",
+                    "Google টোকেন দিয়ে মোবাইল নম্বর দাবি করা যাবে না; অনুগ্রহ করে মোবাইল OTP যাচাই করুন।",
+                ));
+            }
+
+            if let Some(linked_phone) = claims.extract_phone_number() {
+                let phone = normalize_bd_phone(&linked_phone)?;
+                return Ok((phone, Some(email)));
+            }
+
+            // Look up existing verified account by verified email only (never creates unverified-phone rows).
+            let existing_phone: Option<String> = sqlx::query_scalar(
+                "SELECT phone FROM users WHERE LOWER(email) = $1 AND is_verified = TRUE AND anonymized_at IS NULL LIMIT 1",
+            )
+            .bind(&email)
+            .fetch_optional(&state.pool)
+            .await?;
+
+            let phone = existing_phone.ok_or_else(|| {
+                AppError::forbidden(
+                    "No verified Clean Savar profile linked to this Google email. Please verify your phone number via Firebase Phone Auth.",
+                    "এই Google ইমেইলের সাথে নিবন্ধিত মোবাইল নম্বর পাওয়া যায়নি। প্রথমে মোবাইল নম্বর যাচাই করে লগইন করুন।",
+                )
+            })?;
+
+            Ok((phone, Some(email)))
+        }
+        _ => Err(AppError::unauthorized(
+            "Unsupported Firebase authentication provider.",
+            "অসমর্থিত ফায়ারবেস প্রমাণীকরণ মাধ্যম।",
+        )),
+    }
+}
+
 /// `POST /api/v1/auth/phone-login`
-/// Verifies a client-provided Firebase ID token (via RS256 Google public keys or dev mock),
-/// extracts the verified phone number, creates/updates user in database, and issues a Clean Savar Bearer session.
+/// Strictly verifies a Firebase Phone Auth RS256 ID token and extracts identity from verified claims only.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/phone-login",
@@ -337,6 +493,7 @@ pub(crate) async fn create_verified_user_session(
     responses(
         (status = 200, description = "Firebase phone ID token verified and session issued", body = OtpVerifyResponse),
         (status = 401, description = "Invalid or expired Firebase token", body = ErrorBody),
+        (status = 403, description = "Forbidden or unverified identity", body = ErrorBody),
         (status = 429, description = "Rate limit exceeded", body = ErrorBody)
     )
 )]
@@ -345,51 +502,73 @@ pub async fn phone_login(
     headers: HeaderMap,
     Json(payload): Json<PhoneLoginRequest>,
 ) -> Result<Json<OtpVerifyResponse>, AppError> {
-    let ip = extract_client_ip(&headers);
+    login_with_firebase_inner(&state, &headers, payload, true).await
+}
+
+/// `POST /api/v1/auth/firebase-login`
+/// Verifies a Firebase RS256 ID token (Phone Auth or verified-email Google Sign-In via Firebase).
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/firebase-login",
+    tag = "Auth",
+    request_body = FirebaseLoginRequest,
+    responses(
+        (status = 200, description = "Firebase token verified and session issued", body = OtpVerifyResponse),
+        (status = 401, description = "Invalid or expired Firebase token", body = ErrorBody),
+        (status = 403, description = "Forbidden or unverified phone claim", body = ErrorBody),
+        (status = 429, description = "Rate limit exceeded", body = ErrorBody)
+    )
+)]
+pub async fn firebase_login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<FirebaseLoginRequest>,
+) -> Result<Json<OtpVerifyResponse>, AppError> {
+    login_with_firebase_inner(&state, &headers, payload, false).await
+}
+
+async fn login_with_firebase_inner(
+    state: &AppState,
+    headers: &HeaderMap,
+    payload: PhoneLoginRequest,
+    require_phone_provider: bool,
+) -> Result<Json<OtpVerifyResponse>, AppError> {
+    let ip = require_client_ip(headers)?;
+    state
+        .rate_limiter
+        .check("phone_login_global", 400, 900)
+        .await?;
     state
         .rate_limiter
         .check(&format!("phone_login_ip:{ip}"), 40, 900)
         .await?;
+    if let Some(dev) = extract_device_bucket(headers) {
+        state
+            .rate_limiter
+            .check(&format!("phone_login_dev:{dev}"), 20, 900)
+            .await?;
+    }
 
-    let claims = match (&payload.id_token, &payload.access_token) {
-        (Some(token), _) if !token.trim().is_empty() => {
-            state
-                .firebase_verifier
-                .verify_id_token(token, state.otp_dev_mode)
-                .await?
-        }
-        (_, Some(token)) if !token.trim().is_empty() => {
-            state
-                .firebase_verifier
-                .verify_google_access_token(token)
-                .await?
-        }
-        _ => {
-            return Err(AppError::validation(
-                "Either ID token or access token is required.",
-                "আইডি টোকেন বা অ্যাক্সেস টোকেন প্রদান করুন।",
-            ));
-        }
-    };
-
-    let raw_phone = claims
-        .extract_phone_number()
-        .or_else(|| {
-            payload
-                .phone
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        })
+    let id_token = payload
+        .id_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| {
             AppError::validation(
-                "Phone number is required.",
-                "মোবাইল নম্বর প্রদান করা আবশ্যক।",
+                "Firebase ID token is required.",
+                "ফায়ারবেস আইডি টোকেন প্রদান করুন।",
             )
         })?;
 
-    let phone = normalize_bd_phone(&raw_phone)?;
+    let claims = state
+        .firebase_verifier
+        .verify_id_token(id_token, state.otp_dev_mode)
+        .await?;
+
+    let (phone, verified_email) =
+        resolve_verified_identity(state, &claims, &payload, require_phone_provider).await?;
+
     state
         .rate_limiter
         .check(&format!("phone_login_phone:{phone}"), 20, 900)
@@ -415,15 +594,16 @@ pub async fn phone_login(
     let mut tx = state.pool.begin().await?;
 
     let response = create_verified_user_session(
-        &state,
+        state,
         &mut tx,
-        &phone,
-        Some(clean_name),
-        safe_ward_id,
-        &ip,
-        "firebase_google_verified",
-        payload.role.as_deref(),
-        claims.email.as_deref(),
+        VerifiedSessionInput {
+            phone: &phone,
+            full_name: Some(clean_name),
+            ward_id: safe_ward_id,
+            ip: &ip,
+            audit_action: "firebase_verified_login",
+            email: verified_email.as_deref(),
+        },
     )
     .await?;
 
@@ -432,36 +612,14 @@ pub async fn phone_login(
     tracing::info!(
         phone = %crate::db::mask_phone(&phone),
         sub = %claims.sub,
-        "Firebase phone ID token successfully verified and session issued"
+        "Firebase ID token verified and session issued"
     );
 
     Ok(Json(response))
 }
 
-/// `POST /api/v1/auth/firebase-login`
-/// Backwards-compatible alias for `phone_login`.
-#[utoipa::path(
-    post,
-    path = "/api/v1/auth/firebase-login",
-    tag = "Auth",
-    request_body = FirebaseLoginRequest,
-    responses(
-        (status = 200, description = "Firebase token verified and session issued", body = OtpVerifyResponse),
-        (status = 401, description = "Invalid or expired Firebase token", body = ErrorBody),
-        (status = 429, description = "Rate limit exceeded", body = ErrorBody)
-    )
-)]
-pub async fn firebase_login(
-    state: State<AppState>,
-    headers: HeaderMap,
-    payload: Json<FirebaseLoginRequest>,
-) -> Result<Json<OtpVerifyResponse>, AppError> {
-    phone_login(state, headers, payload).await
-}
-
 /// `POST /api/v1/auth/otp-verify`
-/// Verifies either an SMS OTP against HMAC digest, or a Firebase `id_token`,
-/// then creates/updates user & issues a hashed Bearer session.
+/// Verifies either a Firebase `id_token` or (in dev mode only) an HMAC SMS OTP challenge.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/otp-verify",
@@ -470,6 +628,7 @@ pub async fn firebase_login(
     responses(
         (status = 200, description = "OTP or Firebase token verified and bearer token issued", body = OtpVerifyResponse),
         (status = 401, description = "Invalid or expired OTP/token", body = ErrorBody),
+        (status = 403, description = "Disabled in production", body = ErrorBody),
         (status = 429, description = "Too many OTP attempts", body = ErrorBody)
     )
 )]
@@ -478,33 +637,44 @@ pub async fn verify_otp(
     headers: HeaderMap,
     Json(payload): Json<OtpVerifyRequest>,
 ) -> Result<Json<OtpVerifyResponse>, AppError> {
-    let ip = extract_client_ip(&headers);
-
-    // If client provided a Firebase ID token, route directly to Firebase verification logic
     if let Some(id_token) = payload.id_token.filter(|t| !t.trim().is_empty()) {
-        return firebase_login(
-            State(state),
-            headers,
-            Json(FirebaseLoginRequest {
+        return login_with_firebase_inner(
+            &state,
+            &headers,
+            FirebaseLoginRequest {
                 id_token: Some(id_token),
                 access_token: None,
                 phone: payload.phone,
                 full_name: payload.full_name,
                 ward_id: payload.ward_id.filter(|&w| w > 0),
-                role: payload.role,
-            }),
+                role: None,
+            },
+            false,
         )
         .await;
     }
 
+    let ip = require_client_ip(&headers)?;
+    state
+        .rate_limiter
+        .check("otp_verify_global", 200, 900)
+        .await?;
     state
         .rate_limiter
         .check(&format!("otp_verify_ip:{ip}"), 30, 900)
         .await?;
 
-    let raw_phone = payload.phone.as_deref().ok_or_else(|| {
-        AppError::validation("Phone number is required.", "মোবাইল নম্বর প্রদান করুন।")
-    })?;
+    if state.is_production || !state.otp_dev_mode {
+        return Err(AppError::forbidden(
+            "Passwordless SMS OTP verification is disabled; authenticate with Firebase Phone Auth.",
+            "সরাসরি এসএমএস ওটিপি যাচাই বন্ধ আছে; অনুগ্রহ করে ফায়ারবেস ফোন যাচাই ব্যবহার করুন।",
+        ));
+    }
+
+    let raw_phone = payload
+        .phone
+        .as_deref()
+        .ok_or_else(|| AppError::validation("Phone number is required.", "মোবাইল নম্বর প্রদান করুন।"))?;
     let phone = normalize_bd_phone(raw_phone)?;
     state
         .rate_limiter
@@ -531,13 +701,12 @@ pub async fn verify_otp(
         otp_hash: String,
         pending_full_name: Option<String>,
         pending_ward_id: Option<i16>,
-        pending_role: Option<String>,
         attempts: i16,
     }
 
     let otp_row = sqlx::query_as::<_, OtpRow>(
         r#"
-        SELECT id, otp_hash, pending_full_name, pending_ward_id, pending_role, attempts
+        SELECT id, otp_hash, pending_full_name, pending_ward_id, attempts
         FROM otp_codes
         WHERE phone = $1
           AND consumed_at IS NULL
@@ -615,19 +784,240 @@ pub async fn verify_otp(
     let response = create_verified_user_session(
         &state,
         &mut tx,
-        &phone,
-        otp_row.pending_full_name,
-        otp_row.pending_ward_id,
-        &ip,
-        "otp_verified",
-        otp_row.pending_role.as_deref(),
-        None,
+        VerifiedSessionInput {
+            phone: &phone,
+            full_name: otp_row.pending_full_name,
+            ward_id: otp_row.pending_ward_id,
+            ip: &ip,
+            audit_action: "otp_verified",
+            email: None,
+        },
     )
     .await?;
 
     tx.commit().await?;
 
     Ok(Json(response))
+}
+
+/// `GET /api/v1/admin/users` (Admin only)
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/users",
+    tag = "Admin",
+    security(("bearerAuth" = [])),
+    params(AdminListUsersQuery),
+    responses(
+        (status = 200, description = "Paginated users list", body = Vec<AdminUserRecord>),
+        (status = 403, description = "Admin access required", body = ErrorBody)
+    )
+)]
+pub async fn list_admin_users(
+    AdminUser(_admin): AdminUser,
+    State(state): State<AppState>,
+    Query(query): Query<AdminListUsersQuery>,
+) -> Result<Json<Vec<AdminUserRecord>>, AppError> {
+    let role_filter = match query
+        .role
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+    {
+        Some(raw) => {
+            let role = Role::from_db_str(raw)?;
+            Some(role.as_str().to_string())
+        }
+        None => None,
+    };
+
+    let search = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{}%", escape_ilike_pattern(s)));
+
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let page = query.page.unwrap_or(1).max(1);
+    let offset = (page - 1) * limit;
+
+    let rows = sqlx::query_as::<_, AdminUserRecord>(
+        r#"
+        SELECT id, phone, full_name, email, role, ward_id, is_verified, created_at, updated_at
+        FROM users
+        WHERE anonymized_at IS NULL
+          AND ($1::TEXT IS NULL OR role = $1)
+          AND (
+              $2::TEXT IS NULL
+              OR full_name ILIKE $2 ESCAPE '\'
+              OR phone ILIKE $2 ESCAPE '\'
+              OR COALESCE(email, '') ILIKE $2 ESCAPE '\'
+          )
+        ORDER BY created_at DESC
+        LIMIT $3 OFFSET $4
+        "#,
+    )
+    .bind(role_filter)
+    .bind(search)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(rows))
+}
+
+/// `POST /api/v1/admin/users` (Admin only)
+/// Audited staff/user provisioning endpoint. Only admins can assign `collector`, `partner`, or `admin`
+/// roles, link a vehicle/partner explicitly, and invalidate active sessions when a role changes.
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/users",
+    tag = "Admin",
+    security(("bearerAuth" = [])),
+    request_body = AdminProvisionUserRequest,
+    responses(
+        (status = 200, description = "User provisioned or role updated", body = AdminUserRecord),
+        (status = 400, description = "Validation error", body = ErrorBody),
+        (status = 403, description = "Admin access required", body = ErrorBody)
+    )
+)]
+pub async fn provision_admin_user(
+    AdminUser(admin): AdminUser,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<AdminProvisionUserRequest>,
+) -> Result<Json<AdminUserRecord>, AppError> {
+    let ip = extract_client_ip(&headers);
+    let phone = normalize_bd_phone(&payload.phone)?;
+
+    let full_name = payload.full_name.trim();
+    if full_name.chars().count() < 2 || full_name.chars().count() > 120 {
+        return Err(AppError::validation(
+            "Full name must be 2–120 characters.",
+            "পূর্ণ নাম ২ থেকে ১২০ অক্ষরের মধ্যে হতে হবে।",
+        ));
+    }
+
+    let target_role = Role::from_db_str(&payload.role)?;
+    if let Some(ward_id) = payload.ward_id {
+        ensure_ward_exists(&state.pool, ward_id).await?;
+    }
+
+    let clean_email = payload
+        .email
+        .as_deref()
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| !e.is_empty());
+
+    let mut tx = state.pool.begin().await?;
+
+    let existing_role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM users WHERE phone = $1 AND anonymized_at IS NULL FOR UPDATE",
+    )
+    .bind(&phone)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let user = sqlx::query_as::<_, AdminUserRecord>(
+        r#"
+        INSERT INTO users (phone, full_name, email, role, ward_id, is_verified)
+        VALUES ($1, $2, $3, $4, $5, TRUE)
+        ON CONFLICT (phone) DO UPDATE
+        SET full_name = EXCLUDED.full_name,
+            email = COALESCE(EXCLUDED.email, users.email),
+            role = EXCLUDED.role,
+            ward_id = COALESCE(EXCLUDED.ward_id, users.ward_id),
+            is_verified = TRUE,
+            updated_at = NOW()
+        RETURNING id, phone, full_name, email, role, ward_id, is_verified, created_at, updated_at
+        "#,
+    )
+    .bind(&phone)
+    .bind(full_name)
+    .bind(&clean_email)
+    .bind(target_role.as_str())
+    .bind(payload.ward_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let role_changed = existing_role.as_deref() != Some(target_role.as_str());
+    if role_changed {
+        sqlx::query(
+            "UPDATE auth_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL",
+        )
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    if let Some(vid) = payload.vehicle_id {
+        if target_role != Role::Collector {
+            return Err(AppError::validation(
+                "vehicle_id can only be linked to a collector account.",
+                "গাড়ি কেবল কালেক্টর অ্যাকাউন্টের সাথে যুক্ত করা যাবে।",
+            ));
+        }
+        let updated = sqlx::query(
+            "UPDATE collector_vehicles SET user_id = $1, driver_phone = $2, updated_at = NOW() WHERE id = $3",
+        )
+        .bind(user.id)
+        .bind(&phone)
+        .bind(vid)
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Err(AppError::not_found(
+                "Vehicle not found.",
+                "নির্বাচিত গাড়িটি পাওয়া যায়নি।",
+            ));
+        }
+    }
+
+    if let Some(pid) = payload.partner_id {
+        if target_role != Role::Partner {
+            return Err(AppError::validation(
+                "partner_id can only be linked to a partner account.",
+                "প্রতিষ্ঠান কেবল পার্টনার অ্যাকাউন্টের সাথে যুক্ত করা যাবে।",
+            ));
+        }
+        let updated =
+            sqlx::query("UPDATE partners SET user_id = $1, contact_phone = $2 WHERE id = $3")
+                .bind(user.id)
+                .bind(&phone)
+                .bind(pid)
+                .execute(&mut *tx)
+                .await?;
+        if updated.rows_affected() == 0 {
+            return Err(AppError::not_found(
+                "Partner organization not found.",
+                "রিসাইক্লিং প্রতিষ্ঠানটি পাওয়া যায়নি।",
+            ));
+        }
+    }
+
+    record_audit_log(
+        &mut *tx,
+        Some(admin.user_id),
+        Some(admin.role.as_str()),
+        "admin_user_provisioned",
+        Some("user"),
+        Some(user.id),
+        Some(&ip),
+        serde_json::json!({
+            "masked_phone": mask_phone(&phone),
+            "previous_role": existing_role,
+            "new_role": user.role,
+            "sessions_revoked": role_changed,
+            "vehicle_id": payload.vehicle_id,
+            "partner_id": payload.partner_id,
+        }),
+    )
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(Json(user))
 }
 
 /// `GET /api/v1/auth/me`
@@ -701,8 +1091,6 @@ pub async fn logout(
 }
 
 /// `POST /api/v1/auth/erase`
-/// Anonymizes the authenticated user's PII across profile, pickup requests, and dump reports,
-/// snaps pickup coordinates to ward centroid, and revokes all active bearer sessions.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/erase",
@@ -728,7 +1116,6 @@ pub async fn erase_account(
     let ip = extract_client_ip(&headers);
     let mut tx = state.pool.begin().await?;
 
-    // Unlink any assigned fleet/partner references before anonymizing user identity.
     sqlx::query(
         "UPDATE collector_vehicles SET user_id = NULL, updated_at = NOW() WHERE user_id = $1",
     )
@@ -803,6 +1190,7 @@ pub async fn erase_account(
         UPDATE users
         SET phone = LEFT('del-' || REPLACE(id::text, '-', ''), 20),
             full_name = 'মুছে ফেলা ব্যবহারকারী',
+            email = NULL,
             is_verified = FALSE,
             anonymized_at = NOW(),
             updated_at = NOW()
@@ -840,7 +1228,6 @@ pub async fn erase_account(
 }
 
 /// `POST /api/v1/admin/retention/purge` (Admin only)
-/// Runs expired OTP/session cleanup and PII anonymization using `purge_expired_pii`.
 #[utoipa::path(
     post,
     path = "/api/v1/admin/retention/purge",
@@ -853,11 +1240,11 @@ pub async fn erase_account(
     )
 )]
 pub async fn purge_retention(
+    AdminUser(admin): AdminUser,
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<RetentionPurgeQuery>,
 ) -> Result<Json<RetentionPurgeResponse>, AppError> {
-    let admin = require_role(&state, &headers, &[Role::Admin]).await?;
     let ip = extract_client_ip(&headers);
     let days = query.retention_days.unwrap_or(365).clamp(30, 3650);
 

@@ -2,13 +2,13 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { ArrowLeft, ShieldAlert, Terminal } from 'lucide-react';
+import { ArrowLeft, LogOut, ShieldAlert, Terminal } from 'lucide-react';
 import { useCleanSavar } from '@/context/CleanSavarContext';
 import { isDeveloperUser, isPouroAdminUser } from '@/lib/rbac';
 import { ROLE_LABELS_BN } from '@/lib/savar-data';
 
 export function DevRouteGuard({ children }: { children: React.ReactNode }) {
-  const { profile, authReady } = useCleanSavar();
+  const { profile, authReady, logout } = useCleanSavar();
 
   if (!authReady) {
     return (
@@ -88,6 +88,15 @@ export function DevRouteGuard({ children }: { children: React.ReactNode }) {
             >
               হোম পেজে যান
             </Link>
+
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="inline-flex items-center gap-2 rounded-lg border border-rose-800/70 bg-rose-950/60 px-4 py-2.5 text-sm font-semibold text-rose-200 hover:bg-rose-900/70 transition-colors cursor-pointer"
+            >
+              <LogOut className="h-4 w-4" />
+              সেশন লগআউট করুন
+            </button>
           </div>
         </div>
       </div>

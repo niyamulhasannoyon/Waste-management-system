@@ -1,5 +1,3 @@
-import { isAllowedDevEmail } from './dev-store';
-
 export type { UserRole } from './types';
 
 export type CanonicalRole =
@@ -75,16 +73,16 @@ export function normalizeRole(role?: string | null): CanonicalRole {
 }
 
 /**
- * Checks if the given user has verified developer / super_admin credentials.
- * Only developer accounts and explicitly whitelisted emails can access dev tools.
+ * Checks if the given user has verified developer / super_admin role credentials.
+ * Only explicit developer/super_admin sessions can access dev tools — a user signed in
+ * as citizen or pouro_admin must strictly keep that active role regardless of email.
  */
 export function isDeveloperUser(
   user?: { role?: string | null; email?: string | null } | null,
 ): boolean {
   if (!user) return false;
-  if (isAllowedDevEmail(user.email)) return true;
   const role = (user.role || '').trim().toLowerCase();
-  return role === 'developer' || role === 'super_admin';
+  return role === 'developer' || role === 'super_admin' || role === 'dev';
 }
 
 /**

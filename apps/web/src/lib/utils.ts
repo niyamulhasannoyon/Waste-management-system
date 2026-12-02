@@ -78,9 +78,6 @@ export function formatDistanceLabel(meters: number | null): string {
   return `${toBanglaDigits((meters / 1000).toFixed(1))} কিমি দূরে`;
 }
 
-export const SUPABASE_STORAGE_REPORTS_CDN =
-  'https://wosjqtspcblftirykphs.supabase.co/storage/v1/object/public/reports';
-
 /**
  * Guard uploaded/external image URLs before rendering to block script/unsafe URIs.
  */
@@ -157,11 +154,6 @@ export function resolveMediaUrl(
     return trimmed;
   }
   if (trimmed.startsWith('/uploads/')) {
-    const filename = trimmed.replace(/^\/uploads\//, '');
-    // If the image filename matches a UUID format, Supabase Storage CDN is the most resilient host
-    if (/^[0-9a-fA-F-]{36}\.(jpg|png|webp)$/i.test(filename)) {
-      return `${SUPABASE_STORAGE_REPORTS_CDN}/${filename}`;
-    }
     const origin = apiBase.replace(/\/api\/v1\/?$/, '').replace(/\/$/, '');
     return `${origin}${trimmed}`;
   }
@@ -174,13 +166,10 @@ export function resolveMediaUrl(
 export function getMediaFallbackUrl(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
-  if (trimmed.startsWith(SUPABASE_STORAGE_REPORTS_CDN)) {
-    const filename = trimmed.slice(SUPABASE_STORAGE_REPORTS_CDN.length + 1);
+  const configuredCdn = (process.env.NEXT_PUBLIC_UPLOAD_BASE_URL || '').trim().replace(/\/$/, '');
+  if (configuredCdn && trimmed.startsWith(configuredCdn)) {
+    const filename = trimmed.slice(configuredCdn.length + 1);
     return `/uploads/${filename}`;
-  }
-  if (trimmed.startsWith('/uploads/')) {
-    const filename = trimmed.replace(/^\/uploads\//, '');
-    return `${SUPABASE_STORAGE_REPORTS_CDN}/${filename}`;
   }
   return null;
 }

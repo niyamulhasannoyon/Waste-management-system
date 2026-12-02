@@ -1,14 +1,12 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
 import {
   Bell,
   Camera,
   CheckCircle2,
   Download,
   Edit3,
-  ExternalLink,
   Maximize2,
   PlusCircle,
   Power,
@@ -17,7 +15,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   Truck,
-  Users,
   Volume2,
   VolumeX,
   X,
@@ -25,8 +22,6 @@ import {
 import {
   isUserApprovedAdmin,
   requestAdminAccess,
-  approveAdminUser,
-  isAllowedDevEmail,
   getDevCitizenRequests,
   type DevCitizenRequest,
 } from '@/lib/dev-store';
@@ -55,7 +50,6 @@ import {
   fetchRecyclableLots,
   fetchReports,
   fetchVehicles,
-  saveAdminUser,
   updateCollectorVehicle,
   updatePickupStatus,
   updateReportStatus,
@@ -168,8 +162,57 @@ function AdminCommandInner() {
   } | null>(null);
 
   const loadRequests = useCallback(() => {
-    setCitizenRequests(getDevCitizenRequests());
+    setCitizenRequests(getDevCitizenRequests().filter((r) => !r.id.startsWith('req-seed-')));
   }, []);
+
+  const liveFeedRequests = useMemo<DevCitizenRequest[]>(() => {
+    const notesByCode = new Map(
+      citizenRequests.map((r) => [r.trackingCode, r.responseNotes ?? []]),
+    );
+
+    const fromPickups: DevCitizenRequest[] = pickups.map((p) => ({
+      id: p.id,
+      type: 'pickup',
+      trackingCode: p.tracking_code,
+      citizenName: p.citizen_name,
+      citizenPhone: p.citizen_phone,
+      wardId: p.ward_id,
+      wardNameBn: p.ward_name_bn,
+      addressOrLandmark: p.address_line,
+      wasteTypeOrSeverity: p.waste_type,
+      details: `${toBanglaDigits(p.estimated_bags)} ব্যাগ · ${p.slot}`,
+      timestamp: p.created_at,
+      formattedTime: new Date(p.created_at).toLocaleString('bn-BD'),
+      status: p.status,
+      responseNotes: notesByCode.get(p.tracking_code),
+    }));
+
+    const fromReports: DevCitizenRequest[] = reports.map((r) => ({
+      id: r.id,
+      type: 'dump_report',
+      trackingCode: r.tracking_code,
+      citizenName: r.reporter_name || 'নাগরিক',
+      citizenPhone: r.reporter_phone,
+      wardId: r.ward_id,
+      wardNameBn: r.ward_name_bn,
+      addressOrLandmark: r.landmark,
+      wasteTypeOrSeverity: r.severity,
+      details: r.title_bn,
+      timestamp: r.created_at,
+      formattedTime: new Date(r.created_at).toLocaleString('bn-BD'),
+      status: r.status,
+      photoUrls: r.photo_urls,
+      responseNotes: notesByCode.get(r.tracking_code),
+    }));
+
+    const combined = [...fromPickups, ...fromReports];
+    const knownCodes = new Set(combined.map((item) => item.trackingCode));
+    const localOnly = citizenRequests.filter((r) => !knownCodes.has(r.trackingCode));
+
+    return [...combined, ...localOnly].sort(
+      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
+    );
+  }, [pickups, reports, citizenRequests]);
 
   const loadAdminData = useCallback(async (silent = false) => {
     if (!silent) {
@@ -403,16 +446,13 @@ function AdminCommandInner() {
 
   return (
     <div className="space-y-6">
-      {/* Advanced Admin Command Station Bar */}
+      {/* Municipal Operations Command Station Bar */}
       <div className="rounded-xl border border-emerald-200 bg-gradient-to-r from-emerald-50 via-white to-slate-50 p-4 shadow-xs">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="flex h-2.5 w-2.5 rounded-full bg-emerald-600 animate-pulse" />
             <span className="text-xs font-bold text-emerald-900">
               রিয়েল-টাইম পৌর অপারেশনস কমান্ড
-            </span>
-            <span className="rounded-full bg-emerald-100 border border-emerald-300 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
-              সার্ভার লাইভ স্ট্যাটাস
             </span>
             <span className="text-slate-400">·</span>
             <span className="text-xs text-slate-600">
@@ -462,25 +502,6 @@ function AdminCommandInner() {
               <PlusCircle className="h-3.5 w-3.5" />
               + পরিচ্ছন্নতাকর্মী নিয়োগ
             </button>
-
-            {/* Manage Pouro Admins Button */}
-            <button
-              type="button"
-              onClick={() => setTab('admins')}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors"
-            >
-              <Users className="h-3.5 w-3.5 text-emerald-700" />
-              পৌর অ্যাডমিন অ্যাক্সেস
-            </button>
-
-            {/* Link to Citizen Portal */}
-            <Link
-              href="/"
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              নাগরিক সাইট
-            </Link>
           </div>
         </div>
       </div>
@@ -766,7 +787,7 @@ function AdminCommandInner() {
 
           {tab === 'live_feed' ? (
             <AdminCitizenLiveFeed
-              requests={citizenRequests}
+              requests={liveFeedRequests}
               onRefresh={() => {
                 loadRequests();
                 void loadAdminData();
@@ -1238,13 +1259,12 @@ function AdminApprovalGate({ children }: { children: React.ReactNode }) {
     }
     const approved =
       profile.user.role === 'admin' ||
-      isAllowedDevEmail(profile.user.email) ||
+      profile.user.role === 'pouro_admin' ||
       isUserApprovedAdmin(profile.user.phone, profile.user.email);
     setIsApproved(approved);
     setChecked(true);
 
     if (!approved) {
-      // Automatically register pending access request for the developer admin to see & approve
       requestAdminAccess(profile.user.phone, profile.user.full_name);
     }
 
@@ -1252,8 +1272,8 @@ function AdminApprovalGate({ children }: { children: React.ReactNode }) {
       if (profile?.user) {
         setIsApproved(
           profile.user.role === 'admin' ||
-          isAllowedDevEmail(profile.user.email) ||
-          isUserApprovedAdmin(profile.user.phone, profile.user.email)
+            profile.user.role === 'pouro_admin' ||
+            isUserApprovedAdmin(profile.user.phone, profile.user.email),
         );
       }
     };
@@ -1279,17 +1299,14 @@ function AdminApprovalGate({ children }: { children: React.ReactNode }) {
           <div className="flex flex-wrap items-center gap-2">
             <ShieldAlert className="h-5 w-5 text-amber-700" aria-hidden="true" />
             <StatusBadge tone="warning">অনুমোদনের অপেক্ষায়</StatusBadge>
-            <span className="text-xs font-semibold text-amber-900">
-              Developer SuperAdmin Approval Required
-            </span>
           </div>
 
           <div className="space-y-2">
             <h2 className="text-xl font-bold text-[#0F172A]">
-              পৌর বা ব্যবস্থাপনা অ্যাডমিন অনুমোদনের প্রয়োজন
+              পৌর অ্যাডমিন অনুমোদনের প্রয়োজন
             </h2>
             <p className="max-w-2xl text-sm leading-relaxed text-[#475569]">
-              সাভার পৌরসভা অপারেশনস ও ডিসপ্যাচ কমান্ড প্যানেলে প্রবেশের জন্য প্রধান ডেভেলপার অ্যাডমিন প্যানেল অথবা মূল ব্যবস্থাপনা প্রধানের অনুমোদনের প্রয়োজন। আপনার অ্যাকাউন্টের অনুমোদন অনুরোধটি সিস্টেমে নথিবদ্ধ রয়েছে।
+              সাভার পৌরসভা অপারেশনস ও ডিসপ্যাচ কমান্ড প্যানেলে প্রবেশের জন্য পৌর প্রশাসনের অনুমোদন প্রয়োজন। অনুমোদিত হলেই এই ড্যাশবোর্ড উন্মুক্ত হবে।
             </p>
           </div>
 
@@ -1302,39 +1319,13 @@ function AdminApprovalGate({ children }: { children: React.ReactNode }) {
               <span className="text-slate-500">নিবন্ধিত মোবাইল:</span>
               <span className="font-metric font-semibold text-slate-900">{profile.user.phone}</span>
             </div>
-            <div className="flex justify-between border-b border-slate-100 pb-1.5">
+            <div className="flex justify-between">
               <span className="text-slate-500">আবেদনের স্ট্যাটাস:</span>
               <span className="font-semibold text-amber-700">বিবেচনাধীন (Pending Approval)</span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">অনুমোদন কর্তৃপক্ষ:</span>
-              <span className="font-mono text-slate-700">niyamulhasanbd@gmail.com</span>
-            </div>
           </div>
 
-          <p className="text-xs text-slate-500">
-            ডেভেলপার অ্যাডমিন কনসোল (<Link href="/dev-admin" className="text-emerald-700 underline font-medium">/dev-admin</Link>) থেকে আপনার অ্যাকাউন্ট অনুমোদন করা মাত্রই এই ড্যাশবোর্ড সরাসরি উন্মুক্ত হবে।
-          </p>
-
           <div className="flex flex-wrap gap-2 pt-2">
-            <Button
-              type="button"
-              variant="primary"
-              onClick={async () => {
-                await saveAdminUser({
-                  phone: profile.user.phone,
-                  full_name: profile.user.full_name,
-                  email: profile.user.email ?? undefined,
-                  role: 'admin',
-                }).catch(() => {});
-                approveAdminUser(profile.user.phone, profile.user.full_name, profile.user.email ?? undefined);
-                setIsApproved(true);
-              }}
-              className="gap-2 bg-emerald-700 hover:bg-emerald-800 text-white"
-            >
-              <ShieldCheck className="h-4 w-4" />
-              পৌর অ্যাডমিন হিসেবে তাৎক্ষণিক প্রবেশ করুন
-            </Button>
             <Button
               type="button"
               variant="secondary"

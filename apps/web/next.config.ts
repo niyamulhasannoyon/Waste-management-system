@@ -8,13 +8,15 @@ export default function nextConfig(phase: string): NextConfig {
     { protocol: 'http', hostname: '127.0.0.1' },
     { protocol: 'https', hostname: 'clean-savar-api.onrender.com' },
     { protocol: 'https', hostname: 'clean-savar.shuttle.app' },
-    { protocol: 'https', hostname: 'wosjqtspcblftirykphs.supabase.co' },
   ];
 
-  const configuredApi = process.env.NEXT_PUBLIC_API_URL;
-  if (configuredApi) {
+  for (const candidate of [
+    process.env.NEXT_PUBLIC_API_URL,
+    process.env.NEXT_PUBLIC_UPLOAD_BASE_URL,
+  ]) {
+    if (!candidate) continue;
     try {
-      const parsed = new URL(configuredApi);
+      const parsed = new URL(candidate);
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
         remotePatterns.push({
           protocol: parsed.protocol.slice(0, -1) as 'http' | 'https',
@@ -22,7 +24,7 @@ export default function nextConfig(phase: string): NextConfig {
         });
       }
     } catch {
-      // Ignore invalid build-time API URL cleanly.
+      // Ignore invalid build-time URL cleanly.
     }
   }
 

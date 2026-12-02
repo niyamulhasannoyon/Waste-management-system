@@ -26,37 +26,38 @@ use tower_http::{
 
 use crate::{config::AppConfig, db::AppState};
 
-/// Build the full Axum router with CORS, static upload serving, proxy IP extraction, and security headers.
+/// Build the full Axum router with strict CORS allowlist, static upload serving,
+/// trusted-proxy IP extraction, and security headers.
 pub fn build_router(state: AppState, cfg: &AppConfig) -> Router {
-    let origins: Vec<HeaderValue> = cfg
+    let allowed_origins: Vec<String> = cfg
         .cors_allowed_origins
         .iter()
-        .filter_map(|o| o.parse::<HeaderValue>().ok())
+        .map(|o| o.trim().trim_end_matches('/').to_string())
+        .filter(|o| !o.is_empty() && !o.contains('*'))
         .collect();
 
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(
             move |origin: &HeaderValue, _parts: &axum::http::request::Parts| {
-                if origins.iter().any(|allowed| allowed == origin) {
-                    return true;
-                }
-                if let Ok(origin_str) = origin.to_str() {
-                    let origin_clean = origin_str.trim().trim_end_matches('/');
-                    if origin_clean == "https://clean-savar.vercel.app"
-                        || origin_clean.ends_with(".vercel.app")
-                        || origin_clean.ends_with(".shuttle.app")
-                    {
-                        return true;
-                    }
-                }
-                false
+                let Ok(origin_str) = origin.to_str() else {
+                    return false;
+                };
+                let clean = origin_str.trim().trim_end_matches('/');
+                allowed_origins.iter().any(|allowed| allowed == clean)
             },
         ))
-        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::OPTIONS])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PATCH,
+            Method::PUT,
+            Method::OPTIONS,
+        ])
         .allow_headers([
             AUTHORIZATION,
             CONTENT_TYPE,
             HeaderName::from_static("idempotency-key"),
+            HeaderName::from_static("x-device-id"),
         ]);
 
     let uploads_service = Router::new()
@@ -77,6 +78,38 @@ pub fn build_router(state: AppState, cfg: &AppConfig) -> Router {
         .with_state(state)
 }
 
+/// Resolve client IP using `ConnectInfo<SocketAddr>` and rightmost-untrusted `X-Forwarded-For`
+/// parsing when the peer IP is in `TRUSTED_PROXY_IPS`. Never trusts forwarded headers from untrusted peers.
+pub fn resolve_peer_client_ip(
+    peer_ip: IpAddr,
+    trusted_proxy_ips: &[IpAddr],
+    headers: &axum::http::HeaderMap,
+) -> IpAddr {
+    if !trusted_proxy_ips.contains(&peer_ip) {
+        return peer_ip;
+    }
+
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|list| {
+            list.split(',')
+                .rev()
+                .map(str::trim)
+                .filter_map(|s| s.parse::<IpAddr>().ok())
+                .find(|ip| !trusted_proxy_ips.contains(ip))
+        })
+        .or_else(|| {
+            headers
+                .get("x-real-ip")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .and_then(|s| s.parse::<IpAddr>().ok())
+                .filter(|ip| !trusted_proxy_ips.contains(ip))
+        })
+        .unwrap_or(peer_ip)
+}
+
 async fn resolve_client_ip_middleware(
     State(state): State<AppState>,
     mut req: Request,
@@ -88,29 +121,7 @@ async fn resolve_client_ip_middleware(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0)
     {
-        let peer_ip = addr.ip();
-        let resolved = if state.trusted_proxy_ips.contains(&peer_ip) {
-            req.headers()
-                .get("x-real-ip")
-                .and_then(|v| v.to_str().ok())
-                .map(str::trim)
-                .and_then(|s| s.parse::<IpAddr>().ok())
-                .or_else(|| {
-                    req.headers()
-                        .get("x-forwarded-for")
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|list| {
-                            list.split(',')
-                                .rev()
-                                .map(str::trim)
-                                .filter_map(|s| s.parse::<IpAddr>().ok())
-                                .find(|ip| !state.trusted_proxy_ips.contains(ip))
-                        })
-                })
-                .unwrap_or(peer_ip)
-        } else {
-            peer_ip
-        };
+        let resolved = resolve_peer_client_ip(addr.ip(), &state.trusted_proxy_ips, req.headers());
         if let Ok(val) = HeaderValue::from_str(&resolved.to_string()) {
             req.headers_mut()
                 .insert(HeaderName::from_static("x-resolved-client-ip"), val);
@@ -175,4 +186,34 @@ pub async fn shutdown_signal() {
     }
 
     tracing::info!("Shutting down Clean Savar API gracefully");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderMap;
+
+    #[test]
+    fn trusted_proxy_xff_picks_rightmost_untrusted_and_ignores_spoofing() {
+        let trusted: Vec<IpAddr> = vec!["10.0.0.1".parse().unwrap(), "10.0.0.2".parse().unwrap()];
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("1.1.1.1, 203.0.113.50, 10.0.0.2"),
+        );
+
+        // Untrusted direct peer cannot spoof XFF
+        let direct_ip: IpAddr = "198.51.100.7".parse().unwrap();
+        assert_eq!(
+            resolve_peer_client_ip(direct_ip, &trusted, &headers),
+            direct_ip
+        );
+
+        // Trusted proxy strips trusted hops from right and returns rightmost untrusted IP
+        let proxy_ip: IpAddr = "10.0.0.1".parse().unwrap();
+        assert_eq!(
+            resolve_peer_client_ip(proxy_ip, &trusted, &headers),
+            "203.0.113.50".parse::<IpAddr>().unwrap()
+        );
+    }
 }

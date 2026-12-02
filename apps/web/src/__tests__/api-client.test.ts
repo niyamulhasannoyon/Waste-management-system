@@ -358,7 +358,6 @@ describe('Unified Clean Savar API Client', () => {
       id_token: 'firebase-client-jwt-token-xyz',
       full_name: 'নতুন নাগরিক',
       ward_id: 3,
-      role: 'citizen',
     });
     expect(readStoredSession()?.accessToken).toBe('firebase-bearer-abc-123');
   });

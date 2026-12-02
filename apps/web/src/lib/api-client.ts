@@ -535,10 +535,8 @@ export async function loginWithFirebaseToken(input: {
     method: 'POST',
     body: JSON.stringify({
       id_token: input.idToken,
-      phone: input.phone,
       full_name: input.fullName,
       ward_id: input.wardId,
-      role: input.role,
     }),
   });
   const session: AuthSession = {
@@ -552,36 +550,23 @@ export async function loginWithFirebaseToken(input: {
 
 export async function loginWithGoogleAuth(input: {
   idToken?: string;
-  accessToken?: string;
-  code?: string;
-  phone?: string;
-  email?: string;
   fullName?: string;
   wardId?: number;
-  role?: UserRole;
-  redirectUri?: string;
 }): Promise<AuthSession> {
-  const res = await fetchJson<OtpVerifyResponse>('/api/auth/google', {
-    method: 'POST',
-    body: JSON.stringify({
-      id_token: input.idToken,
-      access_token: input.accessToken,
-      code: input.code,
-      phone: input.phone,
-      email: input.email,
-      full_name: input.fullName,
-      ward_id: input.wardId,
-      role: input.role,
-      redirect_uri: input.redirectUri,
-    }),
+  if (!input.idToken) {
+    throw new ApiError({
+      status: 401,
+      code: 'UNAUTHORIZED',
+      message: 'Firebase ID token is required.',
+      messageBn: 'ফায়ারবেস আইডি টোকেন আবশ্যক।',
+      isNetworkError: false,
+    });
+  }
+  return loginWithFirebaseToken({
+    idToken: input.idToken,
+    fullName: input.fullName,
+    wardId: input.wardId,
   });
-  const session: AuthSession = {
-    accessToken: res.access_token,
-    expiresAtIso: new Date(Date.now() + res.expires_in_seconds * 1000).toISOString(),
-    profile: res.profile,
-  };
-  writeStoredSession(session);
-  return session;
 }
 
 export async function fetchMe(): Promise<AuthenticatedProfile> {
@@ -725,48 +710,13 @@ export async function uploadDumpPhoto(file: File): Promise<UploadPhotoResponse> 
     });
   }
 
-  try {
-    const form = new FormData();
-    form.append('photo', preparedFile);
-    return await fetchJson<UploadPhotoResponse>('/uploads/photo', {
-      method: 'POST',
-      auth: true,
-      body: form,
-    });
-  } catch (backendErr) {
-    console.warn('Backend /uploads/photo unavailable, attempting direct Supabase CDN upload:', backendErr);
-    try {
-      const uuid = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `rpt-${Date.now()}`;
-      const ext = preparedFile.type === 'image/png' ? 'png' : 'jpg';
-      const objectKey = `${uuid}.${ext}`;
-      const supabaseAnonKey =
-        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-        'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Indvc2pxdHNwY2JsZnRpcnlrcGhzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ1NjcxMzMsImV4cCI6MjExMDE0MzEzM30.L7X4LUujetlAhwTlMkG4ohEwb4sHg6c2i2OJJK_6a8A';
-      const uploadRes = await fetch(
-        `https://wosjqtspcblftirykphs.supabase.co/storage/v1/object/reports/${objectKey}`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${supabaseAnonKey}`,
-            'Content-Type': preparedFile.type || 'image/jpeg',
-          },
-          body: preparedFile,
-        },
-      );
-      if (uploadRes.ok) {
-        const publicUrl = `https://wosjqtspcblftirykphs.supabase.co/storage/v1/object/public/reports/${objectKey}`;
-        return {
-          object_key: objectKey,
-          url: publicUrl,
-          mime_type: preparedFile.type || 'image/jpeg',
-          size_bytes: preparedFile.size,
-        };
-      }
-    } catch (supabaseErr) {
-      console.warn('Direct Supabase upload fallback also failed:', supabaseErr);
-    }
-    throw backendErr;
-  }
+  const form = new FormData();
+  form.append('photo', preparedFile);
+  return await fetchJson<UploadPhotoResponse>('/uploads/photo', {
+    method: 'POST',
+    auth: true,
+    body: form,
+  });
 }
 
 export async function fetchReports(params?: {
@@ -1066,6 +1016,8 @@ export interface DbUserRecord {
 }
 
 export async function fetchAdminUsers(role?: string, search?: string): Promise<DbUserRecord[]> {
+  const token = getActiveBearerToken();
+  if (!token) return [];
   const query = new URLSearchParams();
   if (role) query.set('role', role);
   if (search) query.set('q', search);
@@ -1074,7 +1026,10 @@ export async function fetchAdminUsers(role?: string, search?: string): Promise<D
   try {
     const res = await fetch(`/api/admin/users${qs}`, {
       method: 'GET',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
       cache: 'no-store',
     });
     if (res.ok) {
@@ -1091,12 +1046,16 @@ export async function saveAdminUser(input: {
   phone: string;
   full_name: string;
   email?: string;
-  role: 'admin' | 'collector' | 'citizen';
+  role: 'admin' | 'collector' | 'citizen' | 'partner';
   ward_id?: number | null;
 }): Promise<DbUserRecord> {
+  const token = getActiveBearerToken();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+
   const res = await fetch('/api/admin/users', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(input),
   });
 
@@ -1114,33 +1073,39 @@ export async function saveAdminUser(input: {
   return data.user;
 }
 
-export async function revokeAdminUser(input: { id?: string; phone?: string }): Promise<void> {
-  const params = new URLSearchParams();
-  if (input.id) params.set('id', input.id);
-  if (input.phone) params.set('phone', input.phone);
-
-  const res = await fetch(`/api/admin/users?${params.toString()}`, {
-    method: 'DELETE',
-  });
-
-  if (!res.ok) {
+export async function revokeAdminUser(input: {
+  id?: string;
+  phone?: string;
+  full_name?: string;
+}): Promise<void> {
+  if (!input.phone) {
     throw new ApiError({
-      status: res.status,
-      code: 'REVOKE_FAILED',
-      message: 'Failed to revoke admin role',
-      messageBn: 'অ্যাডমিন অ্যাক্সেস প্রত্যাহার করা যায়নি।',
+      status: 400,
+      code: 'VALIDATION_ERROR',
+      message: 'Phone number is required to revoke access.',
+      messageBn: 'অ্যাক্সেস প্রত্যাহারের জন্য মোবাইল নম্বর আবশ্যক।',
     });
   }
+  await saveAdminUser({
+    phone: input.phone,
+    full_name: input.full_name || 'সাভার নাগরিক',
+    role: 'citizen',
+  });
 }
 
 export async function updateUserRoleInDb(input: {
   id?: string;
   phone?: string;
+  full_name?: string;
   role: string;
 }): Promise<DbUserRecord> {
+  const token = getActiveBearerToken();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+
   const res = await fetch('/api/admin/users', {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(input),
   });
 

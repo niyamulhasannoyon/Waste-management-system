@@ -8,7 +8,9 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::{
-    auth::{extract_client_ip, extract_optional_auth, require_role, AuthUser, Role},
+    auth::{
+        extract_client_ip, extract_optional_auth, require_client_ip, require_role, AuthUser, Role,
+    },
     db::{
         create_notification, ensure_ward_exists, escape_ilike_pattern, generate_tracking_code,
         mask_phone, normalize_bd_phone, notify_admins, release_vehicle_if_idle,
@@ -449,18 +451,9 @@ pub async fn create_pickup(
 
     let admin_notif_body = format!(
         "নাগরিক {} ({}) নতুন বর্জ্য পিকআপের অনুরোধ পাঠিয়েছেন। ট্র্যাকিং কোড: {}",
-        citizen_name,
-        phone,
-        tracking_code
+        citizen_name, phone, tracking_code
     );
-    notify_admins(
-        &mut tx,
-        "নতুন পিকআপ অনুরোধ",
-        &admin_notif_body,
-        "pickup",
-        id,
-    )
-    .await?;
+    notify_admins(&mut tx, "নতুন পিকআপ অনুরোধ", &admin_notif_body, "pickup", id).await?;
 
     tx.commit().await?;
 
@@ -502,9 +495,14 @@ pub async fn track_by_code(
         .as_deref()
         .is_some_and(|p| !p.trim().is_empty())
     {
+        let verified_ip = require_client_ip(&headers)?;
         state
             .rate_limiter
-            .check(&format!("track_verify:{normalized_code}:{ip}"), 8, 900)
+            .check(
+                &format!("track_verify:{normalized_code}:{verified_ip}"),
+                8,
+                900,
+            )
             .await?;
     }
 

@@ -4,6 +4,10 @@ version = "2.1.0"
 edition = "2021"
 description = "Unified, hardened Geospatial REST API for Clean Savar (ক্লিন সাভার) built with Axum, SQLx, and PostGIS"
 
+[features]
+default = []
+dev-auth = []
+
 [dependencies]
 anyhow = "1"
 axum = { version = "0.7", features = ["multipart"] }

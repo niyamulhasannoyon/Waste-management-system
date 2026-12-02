@@ -6,9 +6,7 @@ use clean_savar_api::{
 use shuttle_runtime::SecretStore;
 
 #[shuttle_runtime::main]
-async fn main(
-    #[shuttle_runtime::Secrets] secrets: SecretStore,
-) -> shuttle_axum::ShuttleAxum {
+async fn main(#[shuttle_runtime::Secrets] secrets: SecretStore) -> shuttle_axum::ShuttleAxum {
     dotenvy::dotenv().ok();
 
     let cfg = AppConfig::from_secrets_and_env(&secrets).map_err(|err| {

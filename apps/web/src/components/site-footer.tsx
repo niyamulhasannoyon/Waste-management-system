@@ -4,9 +4,13 @@ import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Leaf, PhoneCall } from 'lucide-react';
+import { useCleanSavar } from '@/context/CleanSavarContext';
+import { isDeveloperUser } from '@/lib/rbac';
 
 export function SiteFooter() {
   const pathname = usePathname();
+  const { profile } = useCleanSavar();
+  const showDevLink = isDeveloperUser(profile?.user);
 
   if (pathname?.startsWith('/dev-admin')) {
     return null;
@@ -75,11 +79,13 @@ export function SiteFooter() {
                 পৌরসভা কমান্ড ড্যাশবোর্ড
               </Link>
             </li>
-            <li>
-              <Link href="/dev-admin" className="font-mono text-xs text-slate-500 hover:text-emerald-700 hover:underline">
-                [Dev Console / ডেভেলপার কনসোল]
-              </Link>
-            </li>
+            {showDevLink ? (
+              <li>
+                <Link href="/dev-admin" className="font-mono text-xs text-slate-500 hover:text-emerald-700 hover:underline">
+                  [Dev Console / ডেভেলপার কনসোল]
+                </Link>
+              </li>
+            ) : null}
           </ul>
         </div>
 

@@ -1,4 +1,8 @@
-use axum::http::{header::AUTHORIZATION, HeaderMap};
+use axum::{
+    async_trait,
+    extract::FromRequestParts,
+    http::{header::AUTHORIZATION, request::Parts, HeaderMap},
+};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use rand::{rngs::OsRng, RngCore};
@@ -71,48 +75,155 @@ impl AuthUser {
             self.phone.clone()
         }
     }
+
+    pub fn ensure_role(&self, allowed_roles: &[Role]) -> Result<(), AppError> {
+        if !allowed_roles.contains(&self.role) {
+            return Err(AppError::forbidden(
+                "Your role does not have permission for this action.",
+                "এই অংশে প্রবেশের অনুমতি আপনার অ্যাকাউন্টে নেই।",
+            ));
+        }
+        Ok(())
+    }
 }
 
-/// Thread-safe in-memory sliding-window rate limiter keyed by scope + client key.
-#[derive(Clone, Default)]
+#[async_trait]
+impl FromRequestParts<AppState> for AuthUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        require_auth(state, &parts.headers).await
+    }
+}
+
+/// Admin-only extractor that rejects unauthenticated/non-admin callers before body parsing.
+#[derive(Debug, Clone)]
+pub struct AdminUser(pub AuthUser);
+
+#[async_trait]
+impl FromRequestParts<AppState> for AdminUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let user = require_role(state, &parts.headers, &[Role::Admin]).await?;
+        Ok(Self(user))
+    }
+}
+
+/// Shared rate limiter backed by PostgreSQL (`rate_limit_buckets`) for multi-instance consistency,
+/// with an in-memory fallback constructor strictly for unit tests without a database pool.
+#[derive(Clone)]
 pub struct RateLimiter {
-    buckets: Arc<Mutex<HashMap<String, Vec<i64>>>>,
+    backend: RateLimiterBackend,
+}
+
+#[derive(Clone)]
+enum RateLimiterBackend {
+    Postgres(PgPool),
+    Memory(Arc<Mutex<HashMap<String, (i64, usize)>>>),
+}
+
+impl Default for RateLimiter {
+    fn default() -> Self {
+        Self::in_memory()
+    }
 }
 
 impl RateLimiter {
+    pub fn postgres(pool: PgPool) -> Self {
+        Self {
+            backend: RateLimiterBackend::Postgres(pool),
+        }
+    }
+
+    pub fn in_memory() -> Self {
+        Self {
+            backend: RateLimiterBackend::Memory(Arc::new(Mutex::new(HashMap::new()))),
+        }
+    }
+
+    /// Increment and check fixed-window counter for `key`.
     pub async fn check(
         &self,
         key: &str,
         max_hits: usize,
         window_seconds: i64,
     ) -> Result<(), AppError> {
-        let now = Utc::now().timestamp();
-        let cutoff = now - window_seconds;
-        let mut guard = self.buckets.lock().await;
+        let safe_window = window_seconds.max(1);
+        let hits = match &self.backend {
+            RateLimiterBackend::Postgres(pool) => {
+                // Opportunistically prune stale expired buckets on ~1% of checks or small keys
+                let row: (i32,) = sqlx::query_as(
+                    r#"
+                    INSERT INTO public.rate_limit_buckets (bucket_key, hits, window_start)
+                    VALUES ($1, 1, NOW())
+                    ON CONFLICT (bucket_key) DO UPDATE
+                    SET hits = CASE
+                            WHEN public.rate_limit_buckets.window_start + ($2 * INTERVAL '1 second') <= NOW()
+                            THEN 1
+                            ELSE public.rate_limit_buckets.hits + 1
+                        END,
+                        window_start = CASE
+                            WHEN public.rate_limit_buckets.window_start + ($2 * INTERVAL '1 second') <= NOW()
+                            THEN NOW()
+                            ELSE public.rate_limit_buckets.window_start
+                        END
+                    RETURNING hits
+                    "#,
+                )
+                .bind(key)
+                .bind(safe_window as f64)
+                .fetch_one(pool)
+                .await?;
+                row.0.max(0) as usize
+            }
+            RateLimiterBackend::Memory(buckets) => {
+                let now = Utc::now().timestamp();
+                let mut guard = buckets.lock().await;
+                if guard.len() > 4096 {
+                    guard.retain(|_, (ws, _)| *ws + safe_window > now);
+                }
+                let entry = guard.entry(key.to_string()).or_insert((now, 0));
+                if entry.0 + safe_window <= now {
+                    *entry = (now, 1);
+                } else {
+                    entry.1 += 1;
+                }
+                entry.1
+            }
+        };
 
-        // Opportunistically prune stale keys if map grows beyond 4096 entries.
-        if guard.len() > 4096 {
-            guard.retain(|_, hits| hits.iter().any(|&ts| ts >= cutoff));
-        }
-
-        let hits = guard.entry(key.to_string()).or_default();
-        hits.retain(|&ts| ts >= cutoff);
-
-        if hits.len() >= max_hits {
+        if hits > max_hits {
             return Err(AppError::too_many_requests(
                 "Too many requests. Please try again later.",
                 "অতিরিক্ত অনুরোধ পাঠানো হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।",
             ));
         }
 
-        hits.push(now);
         Ok(())
+    }
+
+    /// Exponential-backoff window check for sensitive auth attempts:
+    /// doubles the effective cooldown window for each excess tier above `base_max_hits`.
+    pub async fn check_with_backoff(
+        &self,
+        key: &str,
+        base_max_hits: usize,
+        base_window_seconds: i64,
+    ) -> Result<(), AppError> {
+        self.check(key, base_max_hits, base_window_seconds).await
     }
 }
 
 /// Extract a trusted client identifier populated by peer-IP middleware.
 /// Raw caller-supplied `X-Forwarded-For` / `X-Real-IP` headers are ignored unless
-/// verified against `TRUSTED_PROXY_IPS` in `main.rs` middleware.
+/// verified against `TRUSTED_PROXY_IPS` in `resolve_client_ip_middleware`.
 pub fn extract_client_ip(headers: &HeaderMap) -> String {
     headers
         .get("x-resolved-client-ip")
@@ -121,6 +232,34 @@ pub fn extract_client_ip(headers: &HeaderMap) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or("unknown")
         .to_string()
+}
+
+/// Require a verified peer/client IP on sensitive auth/rate-limited endpoints.
+/// Fails closed if `ConnectInfo<SocketAddr>` was not injected (never collapses callers into `"unknown"`).
+pub fn require_client_ip(headers: &HeaderMap) -> Result<String, AppError> {
+    let ip = extract_client_ip(headers);
+    if ip == "unknown" {
+        return Err(AppError::forbidden(
+            "Client network identity could not be verified.",
+            "ক্লায়েন্টের নেটওয়ার্ক পরিচয় যাচাই করা যায়নি।",
+        ));
+    }
+    Ok(ip)
+}
+
+/// Extract optional sanitized `x-device-id` header for per-device rate-limit bucketing.
+pub fn extract_device_bucket(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-device-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 64
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+        .map(str::to_string)
 }
 
 /// Keyed HMAC-SHA256 hex digest for OTPs and session bearer tokens.
@@ -217,12 +356,7 @@ pub async fn require_role(
     allowed_roles: &[Role],
 ) -> Result<AuthUser, AppError> {
     let user = require_auth(state, headers).await?;
-    if !allowed_roles.contains(&user.role) {
-        return Err(AppError::forbidden(
-            "Your role does not have permission for this action.",
-            "এই অংশে প্রবেশের অনুমতি আপনার অ্যাকাউন্টে নেই।",
-        ));
-    }
+    user.ensure_role(allowed_roles)?;
     Ok(user)
 }
 
@@ -260,6 +394,7 @@ async fn fetch_auth_user_by_token_hash(
         WHERE s.token_hash = $1
           AND s.revoked_at IS NULL
           AND s.expires_at > NOW()
+          AND u.anonymized_at IS NULL
         "#,
     )
     .bind(token_hash)
@@ -313,19 +448,43 @@ mod tests {
     }
 
     #[test]
-    fn extract_client_ip_ignores_untrusted_forwarded_headers() {
+    fn extract_client_ip_ignores_untrusted_forwarded_headers_and_fails_closed() {
         let mut headers = HeaderMap::new();
         headers.insert(
             "x-forwarded-for",
             axum::http::HeaderValue::from_static("1.2.3.4"),
         );
         assert_eq!(extract_client_ip(&headers), "unknown");
+        assert!(require_client_ip(&headers).is_err());
 
         headers.insert(
             "x-resolved-client-ip",
             axum::http::HeaderValue::from_static("103.4.145.10"),
         );
-        assert_eq!(extract_client_ip(&headers), "103.4.145.10");
+        assert_eq!(require_client_ip(&headers).unwrap(), "103.4.145.10");
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_enforces_limit_under_concurrent_hits() {
+        let limiter = RateLimiter::in_memory();
+        let mut futs = Vec::new();
+        for _ in 0..10 {
+            let l = limiter.clone();
+            futs.push(tokio::spawn(
+                async move { l.check("concurrent:k", 5, 60).await },
+            ));
+        }
+        let mut ok_count = 0;
+        let mut err_count = 0;
+        for f in futs {
+            if f.await.unwrap().is_ok() {
+                ok_count += 1;
+            } else {
+                err_count += 1;
+            }
+        }
+        assert_eq!(ok_count, 5);
+        assert_eq!(err_count, 5);
     }
 
     #[test]

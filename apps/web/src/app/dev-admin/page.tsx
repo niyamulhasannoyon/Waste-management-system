@@ -28,6 +28,7 @@ import { DevDownloadsTab } from '@/components/dev/DevDownloadsTab';
 import { DevLoginsTab } from '@/components/dev/DevLoginsTab';
 import { DevCitizenRequestsTab } from '@/components/dev/DevCitizenRequestsTab';
 import {
+  checkApiHealth,
   fetchAdminUsers,
   saveAdminUser,
   updateUserRoleInDb,
@@ -260,14 +261,14 @@ function DevAdminConsoleContent() {
     setIsPinging(true);
     const start = performance.now();
     try {
-      const res = await fetch('/api/admin/users?limit=1', { cache: 'no-store' });
+      const health = await checkApiHealth();
       const duration = Math.round(performance.now() - start);
-      if (res.ok) {
+      if (health.ok) {
         setApiPingMs(duration);
         showToast(`API রেসপন্স স্বাভাবিক (${duration}ms)`);
       } else {
         setApiPingMs(duration);
-        showToast(`API রেসপন্স বিলম্বিত বা ত্রুটি (${res.status})`);
+        showToast('API রেসপন্স পাওয়া যায়নি');
       }
     } catch {
       setApiPingMs(null);

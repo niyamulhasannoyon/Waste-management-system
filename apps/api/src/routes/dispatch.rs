@@ -8,7 +8,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::{
-    auth::{extract_client_ip, require_role, Role},
+    auth::{extract_client_ip, require_role, AdminUser, Role},
     db::{
         create_notification, record_audit_log, release_vehicle_if_idle, validate_coords, AppState,
     },
@@ -323,11 +323,11 @@ pub async fn update_vehicle_location(
     )
 )]
 pub async fn assign_vehicle(
+    AdminUser(admin): AdminUser,
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(payload): Json<DispatchAssignRequest>,
 ) -> Result<Json<DispatchAssignResponse>, AppError> {
-    let admin = require_role(&state, &headers, &[Role::Admin]).await?;
     let ip = extract_client_ip(&headers);
 
     if !matches!(payload.entity_type.as_str(), "pickup" | "dump_report") {
@@ -407,7 +407,10 @@ pub async fn assign_vehicle(
     .ok_or_else(|| AppError::not_found("Target item not found.", "অনুরোধটি খুঁজে পাওয়া যায়নি।"))?;
 
     let is_assignable = if payload.entity_type == "pickup" {
-        matches!(target.status.as_str(), "pending" | "assigned" | "in_progress")
+        matches!(
+            target.status.as_str(),
+            "pending" | "assigned" | "in_progress"
+        )
     } else {
         matches!(
             target.status.as_str(),
@@ -661,24 +664,33 @@ pub async fn assign_vehicle(
 /// `POST /api/v1/dispatch/vehicles` (Admin only)
 /// Create a new Ward Collector and Vehicle record.
 pub async fn create_vehicle(
+    AdminUser(admin): AdminUser,
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(payload): Json<CreateCollectorVehicleRequest>,
 ) -> Result<Json<CollectorVehicleRecord>, AppError> {
-    let admin = require_role(&state, &headers, &[Role::Admin]).await?;
     let ip = extract_client_ip(&headers);
 
     let code = payload.code.trim().to_uppercase();
     if code.is_empty() {
-        return Err(AppError::validation("Vehicle code is required.", "গাড়ির কোড আবশ্যক।"));
+        return Err(AppError::validation(
+            "Vehicle code is required.",
+            "গাড়ির কোড আবশ্যক।",
+        ));
     }
     let driver_name = payload.driver_name_bn.trim();
     if driver_name.is_empty() {
-        return Err(AppError::validation("Driver name is required.", "কালেক্টরের নাম আবশ্যক।"));
+        return Err(AppError::validation(
+            "Driver name is required.",
+            "কালেক্টরের নাম আবশ্যক।",
+        ));
     }
     let phone = payload.driver_phone.trim();
     if phone.is_empty() {
-        return Err(AppError::validation("Phone number is required.", "মোবাইল নম্বর আবশ্যক।"));
+        return Err(AppError::validation(
+            "Phone number is required.",
+            "মোবাইল নম্বর আবশ্যক।",
+        ));
     }
 
     #[derive(sqlx::FromRow)]
@@ -695,7 +707,11 @@ pub async fn create_vehicle(
     .await?
     .ok_or_else(|| AppError::not_found("Ward not found.", "ওয়ার্ডটি পাওয়া যায়নি।"))?;
 
-    let v_status = if payload.status == "active" { "available" } else { payload.status.as_str() };
+    let v_status = if payload.status == "active" {
+        "available"
+    } else {
+        payload.status.as_str()
+    };
 
     let created = sqlx::query_as::<_, CollectorVehicleRecord>(
         r#"
@@ -785,7 +801,11 @@ pub async fn update_vehicle(
     let ip = extract_client_ip(&headers);
 
     let v_status = payload.status.as_ref().map(|s| {
-        if s == "active" { "available" } else { s.as_str() }
+        if s == "active" {
+            "available"
+        } else {
+            s.as_str()
+        }
     });
 
     let updated = sqlx::query_as::<_, CollectorVehicleRecord>(
@@ -857,20 +877,30 @@ pub async fn update_vehicle(
 /// `POST /api/v1/admin/message` (Admin only)
 /// Persist an official admin message or response to a citizen pickup or dump report.
 pub async fn send_admin_message(
+    AdminUser(admin): AdminUser,
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(payload): Json<AdminMessageRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let admin = require_role(&state, &headers, &[Role::Admin]).await?;
     let ip = extract_client_ip(&headers);
 
     let msg = payload.message_bn.trim();
     if msg.is_empty() {
-        return Err(AppError::validation("Message cannot be empty.", "বার্তার বিবরণ দিন।"));
+        return Err(AppError::validation(
+            "Message cannot be empty.",
+            "বার্তার বিবরণ দিন।",
+        ));
     }
 
-    let parsed_uuid = payload.entity_id.as_deref().and_then(|s| Uuid::parse_str(s).ok());
-    let code_candidate = payload.tracking_code.as_deref().or(payload.entity_id.as_deref()).unwrap_or("");
+    let parsed_uuid = payload
+        .entity_id
+        .as_deref()
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let code_candidate = payload
+        .tracking_code
+        .as_deref()
+        .or(payload.entity_id.as_deref())
+        .unwrap_or("");
 
     let mut tx = state.pool.begin().await?;
 
@@ -890,7 +920,7 @@ pub async fn send_admin_message(
             WHERE ($1::uuid IS NOT NULL AND id = $1) OR tracking_code = $2
             LIMIT 1
             FOR UPDATE
-            "#
+            "#,
         )
         .bind(parsed_uuid)
         .bind(code_candidate)
@@ -898,13 +928,11 @@ pub async fn send_admin_message(
         .await?
         .ok_or_else(|| AppError::not_found("Pickup not found.", "পিকআপ অনুরোধটি পাওয়া যায়নি।"))?;
 
-        sqlx::query(
-            "UPDATE pickup_requests SET admin_note = $2, updated_at = NOW() WHERE id = $1"
-        )
-        .bind(target.id)
-        .bind(msg)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("UPDATE pickup_requests SET admin_note = $2, updated_at = NOW() WHERE id = $1")
+            .bind(target.id)
+            .bind(msg)
+            .execute(&mut *tx)
+            .await?;
 
         sqlx::query(
             r#"
@@ -913,7 +941,7 @@ pub async fn send_admin_message(
                 actor_user_id, actor_label, note_bn
             )
             VALUES ('pickup', $1, $1, $2, $2, $3, $4, $5)
-            "#
+            "#,
         )
         .bind(target.id)
         .bind(&target.status)
@@ -963,7 +991,7 @@ pub async fn send_admin_message(
             WHERE ($1::uuid IS NOT NULL AND id = $1) OR tracking_code = $2
             LIMIT 1
             FOR UPDATE
-            "#
+            "#,
         )
         .bind(parsed_uuid)
         .bind(code_candidate)
@@ -971,13 +999,11 @@ pub async fn send_admin_message(
         .await?
         .ok_or_else(|| AppError::not_found("Report not found.", "অভিযোগটি পাওয়া যায়নি।"))?;
 
-        sqlx::query(
-            "UPDATE dump_reports SET admin_note = $2, updated_at = NOW() WHERE id = $1"
-        )
-        .bind(target.id)
-        .bind(msg)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("UPDATE dump_reports SET admin_note = $2, updated_at = NOW() WHERE id = $1")
+            .bind(target.id)
+            .bind(msg)
+            .execute(&mut *tx)
+            .await?;
 
         sqlx::query(
             r#"
@@ -986,7 +1012,7 @@ pub async fn send_admin_message(
                 actor_user_id, actor_label, note_bn
             )
             VALUES ('dump_report', $1, $1, $2, $2, $3, $4, $5)
-            "#
+            "#,
         )
         .bind(target.id)
         .bind(&target.status)

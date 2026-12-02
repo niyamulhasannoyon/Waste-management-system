@@ -126,19 +126,25 @@ describe('Role-Based Access Control (RBAC) Core & Navigation Matrix', () => {
       expect(normalizeRole('dev')).toBe('developer');
     });
 
-    it('identifies developer user strictly by role or whitelisted developer email', () => {
+    it('identifies developer user strictly by active role regardless of email', () => {
       expect(isDeveloperUser({ role: 'citizen', email: 'citizen@example.com' })).toBe(false);
+      expect(isDeveloperUser({ role: 'citizen', email: 'niyamulhasanbd@gmail.com' })).toBe(false);
       expect(isDeveloperUser({ role: 'admin', email: 'pouro@savar.gov.bd' })).toBe(false);
+      expect(isDeveloperUser({ role: 'admin', email: 'niyamulhasanbd@gmail.com' })).toBe(false);
       expect(isDeveloperUser({ role: 'developer', email: null })).toBe(true);
       expect(isDeveloperUser({ role: 'super_admin', email: null })).toBe(true);
-      expect(isDeveloperUser({ role: 'admin', email: 'niyamulhasanbd@gmail.com' })).toBe(true);
     });
 
-    it('ensures Pouro Admin is strictly segregated from Developer', () => {
-      const pouroUser = { role: 'admin' as const, email: 'admin@savar.gov.bd' };
+    it('ensures Pouro Admin and Citizen are strictly segregated from Developer even with dev emails', () => {
+      const pouroUser = { role: 'admin' as const, email: 'niyamulhasanbd@gmail.com' };
       expect(isPouroAdminUser(pouroUser)).toBe(true);
       expect(isDeveloperUser(pouroUser)).toBe(false);
       expect(getUserCanonicalRole(pouroUser)).toBe('pouro_admin');
+
+      const citizenUser = { role: 'citizen' as const, email: 'niyamulhasanbd@gmail.com' };
+      expect(isCitizenUser(citizenUser)).toBe(true);
+      expect(isDeveloperUser(citizenUser)).toBe(false);
+      expect(getUserCanonicalRole(citizenUser)).toBe('citizen');
     });
 
     it('identifies collector, partner, and citizen users', () => {

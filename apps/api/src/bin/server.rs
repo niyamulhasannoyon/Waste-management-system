@@ -19,7 +19,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         err
     })?;
 
-    println!("Connecting to database at {}...", cfg.database_url.split('@').last().unwrap_or(""));
+    tracing::info!("Connecting to PostGIS database");
     let pool = init_pool(&cfg.database_url).await?;
 
     tokio::fs::create_dir_all(&cfg.upload_dir).await?;
@@ -32,8 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState::from_parts(pool, &cfg);
     let app = build_router(state, &cfg);
 
-    println!("Clean Savar standalone REST API listening on http://{bind_addr}");
-    println!("Health check available at http://{bind_addr}/api/v1/health");
+    tracing::info!(%bind_addr, "Clean Savar standalone REST API listening");
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     axum::serve(

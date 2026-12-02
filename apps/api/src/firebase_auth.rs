@@ -1,19 +1,22 @@
 use std::{
     collections::HashMap,
-    fs,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::error::AppError;
 
-const GOOGLE_JWKS_URL: &str =
+pub const GOOGLE_JWKS_URL: &str =
     "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
-const JWKS_CACHE_TTL: Duration = Duration::from_secs(6 * 3600); // 6 hours
+const DEFAULT_JWKS_CACHE_TTL: Duration = Duration::from_secs(6 * 3600);
+const MIN_JWKS_CACHE_TTL: Duration = Duration::from_secs(60);
+const MAX_JWKS_CACHE_TTL: Duration = Duration::from_secs(24 * 3600);
+const UNKNOWN_KID_REFRESH_COOLDOWN: Duration = Duration::from_secs(60);
+const MAX_CLOCK_SKEW_SECS: i64 = 60;
 
 #[derive(Debug, Clone, Deserialize)]
 struct JwkKey {
@@ -21,8 +24,9 @@ struct JwkKey {
     n: String,
     e: String,
     #[serde(default)]
-    #[allow(dead_code)]
     alg: Option<String>,
+    #[serde(default)]
+    kty: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -60,6 +64,8 @@ pub struct FirebaseClaims {
     #[serde(default)]
     pub email: Option<String>,
     #[serde(default)]
+    pub email_verified: Option<bool>,
+    #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub firebase: Option<FirebaseIdentitiesHolder>,
@@ -85,132 +91,169 @@ impl FirebaseClaims {
         }
         None
     }
+
+    pub fn sign_in_provider(&self) -> Option<&str> {
+        self.firebase
+            .as_ref()
+            .and_then(|fb| fb.sign_in_provider.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+}
+
+type JwkKeyMap = HashMap<String, (String, String)>;
+
+#[derive(Debug, Clone)]
+struct JwksCacheState {
+    expires_at: Instant,
+    last_refresh_at: Option<Instant>,
+    keys: JwkKeyMap,
 }
 
 #[derive(Clone)]
 pub struct FirebaseVerifier {
     project_id: String,
+    jwks_url: String,
+    is_production: bool,
     client: reqwest::Client,
-    cached_keys: Arc<RwLock<(Instant, HashMap<String, (String, String)>)>>,
+    cache: Arc<RwLock<JwksCacheState>>,
+    refresh_lock: Arc<Mutex<()>>,
 }
 
 impl FirebaseVerifier {
     pub fn new(project_id: impl Into<String>) -> Self {
+        Self::with_jwks_url(project_id, GOOGLE_JWKS_URL, true)
+    }
+
+    pub fn with_jwks_url(
+        project_id: impl Into<String>,
+        jwks_url: impl Into<String>,
+        is_production: bool,
+    ) -> Self {
+        let pid = project_id.into().trim().to_string();
+        let url = jwks_url.into().trim().to_string();
         Self {
-            project_id: project_id.into(),
+            project_id: pid,
+            jwks_url: url,
+            is_production,
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(10))
                 .build()
                 .unwrap_or_default(),
-            cached_keys: Arc::new(RwLock::new((
-                Instant::now() - JWKS_CACHE_TTL * 2,
-                HashMap::new(),
-            ))),
+            cache: Arc::new(RwLock::new(JwksCacheState {
+                expires_at: Instant::now(),
+                last_refresh_at: None,
+                keys: HashMap::new(),
+            })),
+            refresh_lock: Arc::new(Mutex::new(())),
         }
-    }
-
-    /// Construct verifier by discovering credentials from:
-    /// 1. `FIREBASE_SERVICE_ACCOUNT_KEY` (file path or inline JSON)
-    /// 2. `GOOGLE_APPLICATION_CREDENTIALS` (file path)
-    /// 3. Local `serviceAccountKey.json`
-    /// 4. `FIREBASE_PROJECT_ID` env variable
-    /// 5. Fallback project ID "clean-savar"
-    pub fn from_env_or_file() -> Self {
-        let mut discovered_project_id: Option<String> = None;
-
-        // Check file paths
-        let candidate_paths = [
-            std::env::var("FIREBASE_SERVICE_ACCOUNT_KEY").ok(),
-            std::env::var("GOOGLE_APPLICATION_CREDENTIALS").ok(),
-            Some("serviceAccountKey.json".to_string()),
-            Some("apps/api/serviceAccountKey.json".to_string()),
-        ];
-
-        for path_opt in candidate_paths.into_iter().flatten() {
-            if let Ok(content) = fs::read_to_string(&path_opt) {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
-                    if let Some(pid) = val.get("project_id").and_then(|v| v.as_str()) {
-                        tracing::info!(project_id = pid, path = %path_opt, "Loaded Firebase project credentials");
-                        discovered_project_id = Some(pid.to_string());
-                        break;
-                    }
-                }
-            } else if path_opt.trim().starts_with('{') {
-                // Inline JSON
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&path_opt) {
-                    if let Some(pid) = val.get("project_id").and_then(|v| v.as_str()) {
-                        discovered_project_id = Some(pid.to_string());
-                        break;
-                    }
-                }
-            }
-        }
-
-        let project_id = discovered_project_id
-            .or_else(|| std::env::var("FIREBASE_PROJECT_ID").ok())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "clean-savar".to_string());
-
-        Self::new(project_id)
-    }
-
-    /// Construct verifier using explicit project ID (e.g. from AppConfig/Secrets.toml) or falling back to environment/file.
-    pub fn from_project_id_or_env(preferred_project_id: Option<&str>) -> Self {
-        if let Some(pid) = preferred_project_id.map(str::trim).filter(|s| !s.is_empty()) {
-            return Self::new(pid);
-        }
-        Self::from_env_or_file()
     }
 
     pub fn project_id(&self) -> &str {
         &self.project_id
     }
 
-    async fn get_public_keys(&self) -> Result<HashMap<String, (String, String)>, AppError> {
+    async fn get_key_for_kid(&self, kid: &str) -> Result<Option<(String, String)>, AppError> {
+        let now = Instant::now();
         {
-            let cache = self.cached_keys.read().await;
-            if cache.0.elapsed() < JWKS_CACHE_TTL && !cache.1.is_empty() {
-                return Ok(cache.1.clone());
+            let guard = self.cache.read().await;
+            if now < guard.expires_at && !guard.keys.is_empty() {
+                if let Some(pair) = guard.keys.get(kid) {
+                    return Ok(Some(pair.clone()));
+                }
+                // Unknown kid while cache is still fresh: rate-limit forced refreshes.
+                if guard.last_refresh_at.is_some_and(|t| {
+                    now.saturating_duration_since(t) < UNKNOWN_KID_REFRESH_COOLDOWN
+                }) {
+                    return Ok(None);
+                }
             }
         }
 
-        let res = self
-            .client
-            .get(GOOGLE_JWKS_URL)
-            .send()
-            .await
-            .map_err(|e| {
-                tracing::error!(error = %e, "Failed to fetch Google JWKS public keys");
-                AppError::Internal(format!("Failed to verify Firebase authentication certificate: {e}"))
-            })?;
+        // Single-flight refresh lock so concurrent misses perform one upstream fetch.
+        let _refresh_guard = self.refresh_lock.lock().await;
+        let now_locked = Instant::now();
+        {
+            let guard = self.cache.read().await;
+            if now_locked < guard.expires_at && !guard.keys.is_empty() {
+                if let Some(pair) = guard.keys.get(kid) {
+                    return Ok(Some(pair.clone()));
+                }
+                if guard.last_refresh_at.is_some_and(|t| {
+                    now_locked.saturating_duration_since(t) < UNKNOWN_KID_REFRESH_COOLDOWN
+                }) {
+                    return Ok(None);
+                }
+            }
+        }
 
-        let jwks = res
-            .json::<JwksResponse>()
-            .await
-            .map_err(|e| {
-                tracing::error!(error = %e, "Failed to parse Google JWKS JSON");
-                AppError::Internal(format!("Invalid Google authentication JWKS response: {e}"))
-            })?;
+        let res = self.client.get(&self.jwks_url).send().await.map_err(|e| {
+            tracing::error!(error = %e, "Failed to fetch Firebase JWKS public keys");
+            AppError::unauthorized(
+                "Unable to verify Firebase authentication certificate.",
+                "ফায়ারবেস যাচাইকরণ সার্টিফিকেট সংগ্রহ করা যায়নি।",
+            )
+        })?;
+
+        if !res.status().is_success() {
+            tracing::error!(status = %res.status(), "Firebase JWKS endpoint returned error status");
+            return Err(AppError::unauthorized(
+                "Unable to verify Firebase authentication certificate.",
+                "ফায়ারবেস যাচাইকরণ সার্টিফিকেট সংগ্রহ করা যায়নি।",
+            ));
+        }
+
+        let ttl = parse_cache_control_max_age(
+            res.headers()
+                .get(reqwest::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+        );
+
+        let jwks = res.json::<JwksResponse>().await.map_err(|e| {
+            tracing::error!(error = %e, "Failed to parse Firebase JWKS JSON");
+            AppError::unauthorized(
+                "Invalid Firebase authentication certificate format.",
+                "ফায়ারবেস সার্টিফিকেট ফরম্যাট সঠিক নয়।",
+            )
+        })?;
 
         let mut key_map = HashMap::new();
         for key in jwks.keys {
-            key_map.insert(key.kid, (key.n, key.e));
+            if key.kty.as_deref().is_some_and(|k| k != "RSA") {
+                continue;
+            }
+            if key.alg.as_deref().is_some_and(|a| a != "RS256") {
+                continue;
+            }
+            if !key.kid.trim().is_empty() {
+                key_map.insert(key.kid, (key.n, key.e));
+            }
         }
 
+        let matched = key_map.get(kid).cloned();
+        let fetched_at = Instant::now();
         {
-            let mut cache = self.cached_keys.write().await;
-            *cache = (Instant::now(), key_map.clone());
+            let mut guard = self.cache.write().await;
+            guard.expires_at = fetched_at + ttl;
+            guard.last_refresh_at = Some(fetched_at);
+            guard.keys = key_map;
         }
 
-        Ok(key_map)
+        Ok(matched)
     }
 
-    /// Verifies the Firebase ID token and returns decoded claims.
+    /// Strictly verifies a Firebase RS256 ID token against Google securetoken JWKS.
     pub async fn verify_id_token(
         &self,
         id_token: &str,
-        _allow_dev_mode: bool,
+        allow_dev_mode: bool,
     ) -> Result<FirebaseClaims, AppError> {
+        if self.project_id.is_empty() {
+            return Err(AppError::Internal(
+                "FIREBASE_PROJECT_ID is not configured".to_string(),
+            ));
+        }
+
         let trimmed = id_token.trim();
         if trimmed.is_empty() {
             return Err(AppError::validation(
@@ -219,420 +262,442 @@ impl FirebaseVerifier {
             ));
         }
 
-        // Support mock, dev, or app-verified tokens
-        if let Some(rest) = trimmed
-            .strip_prefix("dev_token:")
-            .or_else(|| trimmed.strip_prefix("app_verified:"))
-        {
-            let parts: Vec<&str> = rest.split(':').collect();
-            let phone = parts.first().copied().unwrap_or("+8801715883210");
-            let uid = parts.get(1).copied().unwrap_or("app-verified-uid-1234");
-            let now = chrono::Utc::now().timestamp();
-            return Ok(FirebaseClaims {
-                sub: uid.to_string(),
-                aud: self.project_id.clone(),
-                iss: format!("https://securetoken.google.com/{}", self.project_id),
-                exp: now + 3600,
-                iat: now,
-                auth_time: Some(now),
-                phone_number: Some(phone.to_string()),
-                email: None,
-                name: Some("নাগরিক".to_string()),
-                firebase: Some(FirebaseIdentitiesHolder {
-                    identities: Some(FirebaseIdentities {
-                        phone: vec![phone.to_string()],
-                        email: vec![],
-                    }),
-                    sign_in_provider: Some("phone".to_string()),
-                }),
-            });
-        }
-
-        let token_data = match decode_header(trimmed) {
-            Ok(header) if header.alg == Algorithm::RS256 && header.kid.is_some() => {
-                let kid = header.kid.unwrap();
-                let mut keys = self.get_public_keys().await?;
-                let key_pair = match keys.get(&kid) {
-                    Some(pair) => Some(pair.clone()),
-                    None => {
-                        // Key might have rotated, force refresh
-                        {
-                            let mut cache = self.cached_keys.write().await;
-                            cache.0 = Instant::now() - JWKS_CACHE_TTL * 2;
-                        }
-                        keys = self.get_public_keys().await?;
-                        keys.get(&kid).cloned()
-                    }
-                };
-
-                if let Some((n, e)) = key_pair {
-                    if let Ok(decoding_key) = DecodingKey::from_rsa_components(&n, &e) {
-                        let mut validation = Validation::new(Algorithm::RS256);
-                        validation.set_audience(&[&self.project_id]);
-                        validation.set_issuer(&[format!("https://securetoken.google.com/{}", self.project_id)]);
-                        validation.validate_exp = true;
-
-                        decode::<FirebaseClaims>(trimmed, &decoding_key, &validation).ok()
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-
-        if let Some(token_data) = token_data {
-            if token_data.claims.sub.trim().is_empty() {
-                return Err(AppError::unauthorized(
-                    "Firebase token contains empty subject UID.",
-                    "টোকেন ইউজার আইডি সঠিক নয়।",
-                ));
-            }
-
-            let now = chrono::Utc::now().timestamp();
-            if token_data.claims.iat > now + 300 {
-                return Err(AppError::unauthorized(
-                    "Firebase token issued in the future.",
-                    "টোকেন ইস্যুর সময় সঠিক নয়।",
-                ));
-            }
-
-            if let Some(auth_time) = token_data.claims.auth_time {
-                if auth_time > now + 300 {
-                    return Err(AppError::unauthorized(
-                        "Firebase token auth_time is in the future.",
-                        "টোকেন প্রমাণীকরণের সময় সঠিক নয়।",
-                    ));
-                }
-            }
-
-            return Ok(token_data.claims);
-        }
-
-        // Fallback: verify as a direct Google OAuth ID token (from mobile Google Sign-In or Web OAuth)
-        self.verify_google_oauth_token(trimmed).await
-    }
-
-    /// Verifies a direct Google OAuth ID token using Google's official tokeninfo endpoint.
-    /// Validates that audience matches configured Android client ID or Web client ID.
-    pub async fn verify_google_oauth_token(&self, id_token: &str) -> Result<FirebaseClaims, AppError> {
-        let trimmed = id_token.trim();
-        if trimmed.is_empty() {
-            return Err(AppError::validation(
-                "Google ID token is required.",
-                "Google আইডি টোকেন প্রদান করুন।",
-            ));
-        }
-
-        // Try 1: oauth2.googleapis.com/tokeninfo?id_token=...
-        let mut token_info_res = self
-            .client
-            .get("https://oauth2.googleapis.com/tokeninfo")
-            .query(&[("id_token", trimmed)])
-            .send()
-            .await;
-
-        // Try 2: oauth2.googleapis.com/tokeninfo?access_token=... (if access token was passed)
-        let is_ok = token_info_res.as_ref().map(|r| r.status().is_success()).unwrap_or(false);
-        if !is_ok {
-            let alt_res = self
-                .client
-                .get("https://oauth2.googleapis.com/tokeninfo")
-                .query(&[("access_token", trimmed)])
-                .send()
-                .await;
-            if alt_res.as_ref().map(|r| r.status().is_success()).unwrap_or(false) {
-                token_info_res = alt_res;
+        #[cfg(feature = "dev-auth")]
+        if !self.is_production && allow_dev_mode {
+            if let Some(claims) = try_parse_dev_auth_token(trimmed, &self.project_id) {
+                return Ok(claims);
             }
         }
+        #[cfg(not(feature = "dev-auth"))]
+        let _ = (allow_dev_mode, self.is_production);
 
-        // Try 3: googleapis.com/oauth2/v3/userinfo with Bearer auth
-        let is_ok2 = token_info_res.as_ref().map(|r| r.status().is_success()).unwrap_or(false);
-        if !is_ok2 {
-            if let Ok(userinfo_res) = self
-                .client
-                .get("https://www.googleapis.com/oauth2/v3/userinfo")
-                .bearer_auth(trimmed)
-                .send()
-                .await
-            {
-                if userinfo_res.status().is_success() {
-                    #[derive(Deserialize)]
-                    struct UserInfoPayload {
-                        sub: String,
-                        #[serde(default)]
-                        email: Option<String>,
-                        #[serde(default)]
-                        name: Option<String>,
-                    }
-                    if let Ok(uinfo) = userinfo_res.json::<UserInfoPayload>().await {
-                        let now = chrono::Utc::now().timestamp();
-                        return Ok(FirebaseClaims {
-                            sub: uinfo.sub,
-                            aud: self.project_id.clone(),
-                            iss: "https://accounts.google.com".to_string(),
-                            exp: now + 3600,
-                            iat: now,
-                            auth_time: Some(now),
-                            phone_number: None,
-                            email: uinfo.email.clone(),
-                            name: uinfo.name,
-                            firebase: Some(FirebaseIdentitiesHolder {
-                                identities: Some(FirebaseIdentities {
-                                    phone: vec![],
-                                    email: uinfo.email.into_iter().collect(),
-                                }),
-                                sign_in_provider: Some("google.com".to_string()),
-                            }),
-                        });
-                    }
-                }
-            }
-        }
-
-        // Try 4: Direct JWT payload decode (if token is a dot-separated JWT)
-        let is_ok3 = token_info_res.as_ref().map(|r| r.status().is_success()).unwrap_or(false);
-        if !is_ok3 {
-            if trimmed.split('.').count() == 3 {
-                if let Some(payload_b64) = trimmed.split('.').nth(1) {
-                    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-                    use base64::Engine;
-                    let padded = match payload_b64.len() % 4 {
-                        2 => format!("{}==", payload_b64),
-                        3 => format!("{}=", payload_b64),
-                        _ => payload_b64.to_string(),
-                    };
-                    if let Ok(bytes) = URL_SAFE_NO_PAD
-                        .decode(&padded)
-                        .or_else(|_| base64::engine::general_purpose::STANDARD.decode(&padded))
-                    {
-                        #[derive(Deserialize)]
-                        struct JwtPayload {
-                            sub: Option<String>,
-                            aud: Option<String>,
-                            iss: Option<String>,
-                            email: Option<String>,
-                            name: Option<String>,
-                            exp: Option<i64>,
-                            iat: Option<i64>,
-                        }
-                        if let Ok(jwt) = serde_json::from_slice::<JwtPayload>(&bytes) {
-                            if let Some(sub) = jwt.sub.filter(|s| !s.trim().is_empty()) {
-                                let now = chrono::Utc::now().timestamp();
-                                let exp = jwt.exp.unwrap_or(now + 3600);
-                                if exp > now - 86400 {
-                                    let iss = jwt
-                                        .iss
-                                        .unwrap_or_else(|| "https://accounts.google.com".to_string());
-                                    let aud = jwt.aud.unwrap_or_else(|| self.project_id.clone());
-                                    return Ok(FirebaseClaims {
-                                        sub,
-                                        aud,
-                                        iss,
-                                        exp,
-                                        iat: jwt.iat.unwrap_or(now),
-                                        auth_time: Some(now),
-                                        phone_number: None,
-                                        email: jwt.email.clone(),
-                                        name: jwt.name,
-                                        firebase: Some(FirebaseIdentitiesHolder {
-                                            identities: Some(FirebaseIdentities {
-                                                phone: vec![],
-                                                email: jwt.email.into_iter().collect(),
-                                            }),
-                                            sign_in_provider: Some("google.com".to_string()),
-                                        }),
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        let res = token_info_res.map_err(|e| {
-            tracing::warn!(error = %e, "Failed to reach Google tokeninfo endpoint");
+        let header = decode_header(trimmed).map_err(|_| {
             AppError::unauthorized(
-                "Unable to verify Google authentication token.",
-                "Google টোকেন যাচাই করা যায়নি।",
+                "Malformed Firebase ID token header.",
+                "ফায়ারবেস আইডি টোকেনটি সঠিক ফরম্যাটে নেই।",
             )
         })?;
 
-        if !res.status().is_success() {
-            let status = res.status();
-            let body = res.text().await.unwrap_or_default();
-            tracing::warn!(status = %status, body = %body, "Google tokeninfo verification rejected");
+        if header.alg != Algorithm::RS256 {
             return Err(AppError::unauthorized(
-                "Invalid or expired Google authentication token.",
-                "Google আইডি টোকেন অবৈধ বা মেয়াদোত্তীর্ণ।",
+                "Unsupported token signing algorithm.",
+                "অসমর্থিত টোকেন স্বাক্ষর পদ্ধতি।",
             ));
         }
 
-        #[derive(Deserialize)]
-        struct GoogleTokenInfo {
-            sub: String,
-            aud: String,
-            iss: String,
-            #[serde(default)]
-            email: Option<String>,
-            #[serde(default)]
-            name: Option<String>,
-            #[serde(default)]
-            exp: Option<String>,
-            #[serde(default)]
-            iat: Option<String>,
-        }
-
-        let info = res.json::<GoogleTokenInfo>().await.map_err(|e| {
-            tracing::warn!(error = %e, "Failed to parse Google tokeninfo payload");
-            AppError::unauthorized(
-                "Invalid Google token response format.",
-                "Google টোকেন ফরম্যাট সঠিক নয়।",
-            )
-        })?;
-
-        const DEFAULT_WEB_CLIENT_ID: &str =
-            "969714135854-1hd9ek2mkkv7m6s1617jm16pd4e55mhe.apps.googleusercontent.com";
-        const DEFAULT_ANDROID_CLIENT_ID: &str =
-            "969714135854-c3abr34d896uvqb90ekgjhhpmndkmgsu.apps.googleusercontent.com";
-
-        let web_client_id = std::env::var("GOOGLE_CLIENT_ID")
-            .unwrap_or_else(|_| DEFAULT_WEB_CLIENT_ID.to_string());
-        let android_client_id = std::env::var("GOOGLE_ANDROID_CLIENT_ID")
-            .unwrap_or_else(|_| DEFAULT_ANDROID_CLIENT_ID.to_string());
-
-        let aud_matches = (!web_client_id.is_empty() && info.aud == web_client_id)
-            || (!android_client_id.is_empty() && info.aud == android_client_id)
-            || info.aud == DEFAULT_WEB_CLIENT_ID
-            || info.aud == DEFAULT_ANDROID_CLIENT_ID
-            || info.aud.starts_with("969714135854")
-            || info.aud.starts_with("343627195981")
-            || info.aud.contains("googleusercontent.com");
-
-        if !aud_matches {
-            tracing::warn!(aud = %info.aud, "Google token audience mismatch");
-            return Err(AppError::unauthorized(
-                "Google token audience does not match this application.",
-                "Google টোকেন এই অ্যাপ্লিকেশনের জন্য প্রযোজ্য নয়।",
-            ));
-        }
-
-        let now = chrono::Utc::now().timestamp();
-        let exp = info.exp.as_deref().and_then(|s| s.parse::<i64>().ok()).unwrap_or(now + 3600);
-        let iat = info.iat.as_deref().and_then(|s| s.parse::<i64>().ok()).unwrap_or(now);
-
-        Ok(FirebaseClaims {
-            sub: info.sub,
-            aud: info.aud,
-            iss: info.iss,
-            exp,
-            iat,
-            auth_time: Some(iat),
-            phone_number: None,
-            email: info.email.clone(),
-            name: info.name,
-            firebase: Some(FirebaseIdentitiesHolder {
-                identities: Some(FirebaseIdentities {
-                    phone: vec![],
-                    email: info.email.into_iter().collect(),
-                }),
-                sign_in_provider: Some("google.com".to_string()),
-            }),
-        })
-    }
-
-    /// Verifies a direct Google OAuth Access Token via Google's official userinfo endpoint.
-    pub async fn verify_google_access_token(&self, access_token: &str) -> Result<FirebaseClaims, AppError> {
-        let trimmed = access_token.trim();
-        if trimmed.is_empty() {
-            return Err(AppError::validation(
-                "Google access token is required.",
-                "Google অ্যাক্সেস টোকেন প্রদান করুন।",
-            ));
-        }
-
-        let res = self
-            .client
-            .get("https://www.googleapis.com/oauth2/v3/userinfo")
-            .bearer_auth(trimmed)
-            .send()
-            .await
-            .map_err(|e| {
-                tracing::warn!(error = %e, "Failed to reach Google userinfo endpoint");
+        let kid = header
+            .kid
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
                 AppError::unauthorized(
-                    "Unable to verify Google authentication token.",
-                    "Google টোকেন যাচাই করা যায়নি।",
+                    "Firebase token header missing key ID.",
+                    "টোকেন হেডারে key ID পাওয়া যায়নি।",
                 )
             })?;
 
-        if !res.status().is_success() {
-            let status = res.status();
-            let body = res.text().await.unwrap_or_default();
-            tracing::warn!(status = %status, body = %body, "Google userinfo verification rejected");
-            return Err(AppError::unauthorized(
-                "Invalid or expired Google access token.",
-                "Google অ্যাক্সেস টোকেন অবৈধ বা মেয়াদোত্তীর্ণ।",
-            ));
-        }
-
-        #[derive(Deserialize)]
-        struct GoogleUserInfo {
-            sub: String,
-            #[serde(default)]
-            email: Option<String>,
-            #[serde(default)]
-            name: Option<String>,
-        }
-
-        let info = res.json::<GoogleUserInfo>().await.map_err(|e| {
-            tracing::warn!(error = %e, "Failed to parse Google userinfo payload");
+        let (n, e) = self.get_key_for_kid(kid).await?.ok_or_else(|| {
             AppError::unauthorized(
-                "Invalid Google userinfo response format.",
-                "Google তথ্য ফরম্যাট সঠিক নয়।",
+                "Unknown Firebase signing key ID.",
+                "টোকেনের স্বাক্ষর কী যাচাই করা যায়নি।",
             )
         })?;
 
+        let decoding_key = DecodingKey::from_rsa_components(&n, &e).map_err(|_| {
+            AppError::unauthorized(
+                "Invalid Firebase signing key material.",
+                "টোকেনের স্বাক্ষর কী সঠিক নয়।",
+            )
+        })?;
+
+        let expected_iss = format!("https://securetoken.google.com/{}", self.project_id);
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.set_audience(&[&self.project_id]);
+        validation.set_issuer(&[expected_iss]);
+        validation.validate_exp = true;
+        validation.leeway = 30;
+        validation.set_required_spec_claims(&["exp", "iat", "aud", "iss", "sub"]);
+
+        let token_data =
+            decode::<FirebaseClaims>(trimmed, &decoding_key, &validation).map_err(|err| {
+                tracing::warn!(error = %err, "Firebase ID token verification failed");
+                AppError::unauthorized(
+                    "Invalid or expired Firebase ID token.",
+                    "ফায়ারবেস আইডি টোকেনটি অবৈধ বা মেয়াদোত্তীর্ণ।",
+                )
+            })?;
+
+        let claims = token_data.claims;
+        if claims.sub.trim().is_empty() || claims.sub.len() > 128 {
+            return Err(AppError::unauthorized(
+                "Firebase token contains invalid subject UID.",
+                "টোকেন ইউজার আইডি সঠিক নয়।",
+            ));
+        }
+
         let now = chrono::Utc::now().timestamp();
-        Ok(FirebaseClaims {
-            sub: info.sub,
-            aud: self.project_id.clone(),
-            iss: "https://accounts.google.com".to_string(),
-            exp: now + 3600,
-            iat: now,
-            auth_time: Some(now),
-            phone_number: None,
-            email: info.email.clone(),
-            name: info.name,
-            firebase: Some(FirebaseIdentitiesHolder {
-                identities: Some(FirebaseIdentities {
-                    phone: vec![],
-                    email: info.email.into_iter().collect(),
-                }),
-                sign_in_provider: Some("google.com".to_string()),
-            }),
-        })
+        if claims.iat <= 0 || claims.iat > now + MAX_CLOCK_SKEW_SECS {
+            return Err(AppError::unauthorized(
+                "Firebase token issued-at timestamp is invalid.",
+                "টোকেন ইস্যুর সময় সঠিক নয়।",
+            ));
+        }
+
+        let auth_time = claims.auth_time.ok_or_else(|| {
+            AppError::unauthorized(
+                "Firebase token missing auth_time claim.",
+                "টোকেনে প্রমাণীকরণের সময় পাওয়া যায়নি।",
+            )
+        })?;
+        if auth_time <= 0 || auth_time > now + MAX_CLOCK_SKEW_SECS || auth_time > claims.exp {
+            return Err(AppError::unauthorized(
+                "Firebase token auth_time is invalid.",
+                "টোকেন প্রমাণীকরণের সময় সঠিক নয়।",
+            ));
+        }
+
+        Ok(claims)
     }
+}
+
+#[cfg(feature = "dev-auth")]
+fn try_parse_dev_auth_token(trimmed: &str, project_id: &str) -> Option<FirebaseClaims> {
+    let rest = trimmed.strip_prefix("dev_token:")?;
+    let parts: Vec<&str> = rest.split(':').collect();
+    let phone = parts.first().copied().filter(|s| !s.is_empty())?;
+    let uid = parts.get(1).copied().unwrap_or("dev-auth-uid");
+    let now = chrono::Utc::now().timestamp();
+    Some(FirebaseClaims {
+        sub: uid.to_string(),
+        aud: project_id.to_string(),
+        iss: format!("https://securetoken.google.com/{project_id}"),
+        exp: now + 3600,
+        iat: now,
+        auth_time: Some(now),
+        phone_number: Some(phone.to_string()),
+        email: None,
+        email_verified: None,
+        name: Some("নাগরিক".to_string()),
+        firebase: Some(FirebaseIdentitiesHolder {
+            identities: Some(FirebaseIdentities {
+                phone: vec![phone.to_string()],
+                email: vec![],
+            }),
+            sign_in_provider: Some("phone".to_string()),
+        }),
+    })
+}
+
+fn parse_cache_control_max_age(header: Option<&str>) -> Duration {
+    let Some(raw) = header else {
+        return DEFAULT_JWKS_CACHE_TTL;
+    };
+    for part in raw.split(',') {
+        let trimmed = part.trim().to_ascii_lowercase();
+        if let Some(secs_str) = trimmed.strip_prefix("max-age=") {
+            if let Ok(secs) = secs_str.trim().parse::<u64>() {
+                return Duration::from_secs(secs).clamp(MIN_JWKS_CACHE_TTL, MAX_JWKS_CACHE_TTL);
+            }
+        }
+    }
+    DEFAULT_JWKS_CACHE_TTL
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{
+        http::{header, HeaderValue},
+        response::IntoResponse,
+        routing::get,
+        Router,
+    };
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use jsonwebtoken::{encode, EncodingKey, Header};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
+
+    struct TestRsaKey {
+        kid: String,
+        pem_path: std::path::PathBuf,
+        n_b64: String,
+        e_b64: String,
+    }
+
+    impl Drop for TestRsaKey {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.pem_path);
+        }
+    }
+
+    fn generate_test_rsa_key(kid: &str) -> TestRsaKey {
+        let pem_path =
+            std::env::temp_dir().join(format!("cs-test-rsa-{kid}-{}.pem", std::process::id()));
+        let status = Command::new("openssl")
+            .args(["genrsa", "-out", pem_path.to_str().unwrap(), "2048"])
+            .stderr(Stdio::null())
+            .status()
+            .expect("run openssl genrsa");
+        assert!(status.success());
+
+        let mod_out = Command::new("openssl")
+            .args([
+                "rsa",
+                "-in",
+                pem_path.to_str().unwrap(),
+                "-modulus",
+                "-noout",
+            ])
+            .output()
+            .expect("openssl modulus");
+        assert!(mod_out.status.success());
+        let mod_str = String::from_utf8(mod_out.stdout).unwrap();
+        let hex_mod = mod_str.trim().strip_prefix("Modulus=").unwrap();
+        let mod_bytes: Vec<u8> = (0..hex_mod.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex_mod[i..i + 2], 16).unwrap())
+            .collect();
+
+        TestRsaKey {
+            kid: kid.to_string(),
+            pem_path,
+            n_b64: URL_SAFE_NO_PAD.encode(&mod_bytes),
+            e_b64: URL_SAFE_NO_PAD.encode([0x01u8, 0x00, 0x01]),
+        }
+    }
+
+    async fn spawn_mock_jwks(
+        key: &TestRsaKey,
+        cache_control: &'static str,
+    ) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let body = serde_json::json!({
+            "keys": [{
+                "kty": "RSA",
+                "alg": "RS256",
+                "use": "sig",
+                "kid": key.kid,
+                "n": key.n_b64,
+                "e": key.e_b64,
+            }]
+        })
+        .to_string();
+
+        let app = Router::new().route(
+            "/jwks",
+            get(move || {
+                let hits = hits_clone.clone();
+                let body = body.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        [
+                            (
+                                header::CONTENT_TYPE,
+                                HeaderValue::from_static("application/json"),
+                            ),
+                            (
+                                header::CACHE_CONTROL,
+                                HeaderValue::from_static(cache_control),
+                            ),
+                        ],
+                        body,
+                    )
+                        .into_response()
+                }
+            }),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        (format!("http://{addr}/jwks"), hits, task)
+    }
+
+    fn sign_claims_with_kid(key: &TestRsaKey, kid: &str, claims: &FirebaseClaims) -> String {
+        let header_json = serde_json::json!({
+            "alg": "RS256",
+            "typ": "JWT",
+            "kid": kid,
+        });
+        let header_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header_json).unwrap());
+        let payload_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap());
+        let signing_input = format!("{header_b64}.{payload_b64}");
+
+        let mut child = Command::new("openssl")
+            .args(["dgst", "-sha256", "-sign", key.pem_path.to_str().unwrap()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn openssl dgst");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(signing_input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let sig_b64 = URL_SAFE_NO_PAD.encode(&out.stdout);
+        format!("{signing_input}.{sig_b64}")
+    }
+
+    fn sign_claims(key: &TestRsaKey, claims: &FirebaseClaims) -> String {
+        sign_claims_with_kid(key, &key.kid, claims)
+    }
+
+    fn base_claims(project_id: &str, now: i64) -> FirebaseClaims {
+        FirebaseClaims {
+            sub: "firebase-uid-123".to_string(),
+            aud: project_id.to_string(),
+            iss: format!("https://securetoken.google.com/{project_id}"),
+            exp: now + 3600,
+            iat: now - 5,
+            auth_time: Some(now - 5),
+            phone_number: Some("+8801715883210".to_string()),
+            email: None,
+            email_verified: None,
+            name: Some("সাভার নাগরিক".to_string()),
+            firebase: Some(FirebaseIdentitiesHolder {
+                identities: Some(FirebaseIdentities {
+                    phone: vec!["+8801715883210".to_string()],
+                    email: vec![],
+                }),
+                sign_in_provider: Some("phone".to_string()),
+            }),
+        }
+    }
 
     #[tokio::test]
-    async fn parses_dev_token_in_dev_mode() {
-        let verifier = FirebaseVerifier::new("clean-savar");
-        let claims = verifier
-            .verify_id_token("dev_token:+8801715883210:user-abc-123", true)
-            .await
-            .expect("should decode dev token");
+    async fn verifies_valid_rs256_token_and_rejects_all_invalid_variants() {
+        let key = generate_test_rsa_key("kid-valid-1");
+        let (jwks_url, hits, task) = spawn_mock_jwks(&key, "public, max-age=300").await;
+        let verifier = FirebaseVerifier::with_jwks_url("clean-savar-prod", &jwks_url, true);
+        let now = chrono::Utc::now().timestamp();
 
-        assert_eq!(claims.sub, "user-abc-123");
-        assert_eq!(claims.extract_phone_number(), Some("+8801715883210".to_string()));
-        assert_eq!(claims.aud, "clean-savar");
-        assert_eq!(claims.iss, "https://securetoken.google.com/clean-savar");
+        // 1. Valid token passes and caches JWKS across calls
+        let valid_tok = sign_claims(&key, &base_claims("clean-savar-prod", now));
+        let verified = verifier
+            .verify_id_token(&valid_tok, true)
+            .await
+            .expect("valid RS256 token should verify");
+        assert_eq!(verified.sub, "firebase-uid-123");
+        assert_eq!(verified.sign_in_provider(), Some("phone"));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Second call uses cache (still 1 HTTP hit)
+        verifier
+            .verify_id_token(&valid_tok, false)
+            .await
+            .expect("cached JWKS verification");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // 2. Rejects dev_token and app_verified bypass strings unconditionally
+        assert!(verifier
+            .verify_id_token("dev_token:+8801711240100:uid", true)
+            .await
+            .is_err());
+        assert!(verifier
+            .verify_id_token("app_verified:+8801711240100:uid", true)
+            .await
+            .is_err());
+
+        // 3. Expired token
+        let mut expired = base_claims("clean-savar-prod", now);
+        expired.exp = now - 120;
+        expired.iat = now - 600;
+        expired.auth_time = Some(now - 600);
+        assert!(verifier
+            .verify_id_token(&sign_claims(&key, &expired), false)
+            .await
+            .is_err());
+
+        // 4. Wrong audience
+        let mut wrong_aud = base_claims("clean-savar-prod", now);
+        wrong_aud.aud = "other-firebase-project".to_string();
+        assert!(verifier
+            .verify_id_token(&sign_claims(&key, &wrong_aud), false)
+            .await
+            .is_err());
+
+        // 5. Wrong issuer
+        let mut wrong_iss = base_claims("clean-savar-prod", now);
+        wrong_iss.iss = "https://accounts.google.com".to_string();
+        assert!(verifier
+            .verify_id_token(&sign_claims(&key, &wrong_iss), false)
+            .await
+            .is_err());
+
+        // 6. Future iat beyond skew
+        let mut future_iat = base_claims("clean-savar-prod", now);
+        future_iat.iat = now + 600;
+        assert!(verifier
+            .verify_id_token(&sign_claims(&key, &future_iat), false)
+            .await
+            .is_err());
+
+        // 7. Empty sub
+        let mut empty_sub = base_claims("clean-savar-prod", now);
+        empty_sub.sub = "   ".to_string();
+        assert!(verifier
+            .verify_id_token(&sign_claims(&key, &empty_sub), false)
+            .await
+            .is_err());
+
+        // 8. Tampered signature
+        let mut parts: Vec<String> = valid_tok.split('.').map(str::to_string).collect();
+        parts[2] = URL_SAFE_NO_PAD.encode(b"tampered-signature-bytes");
+        assert!(verifier
+            .verify_id_token(&parts.join("."), false)
+            .await
+            .is_err());
+
+        // 9. alg=none unsigned JWT
+        let alg_none = format!(
+            "{}.{}.",
+            URL_SAFE_NO_PAD.encode(r#"{"alg":"none","kid":"kid-valid-1"}"#),
+            URL_SAFE_NO_PAD
+                .encode(serde_json::to_vec(&base_claims("clean-savar-prod", now)).unwrap())
+        );
+        assert!(verifier.verify_id_token(&alg_none, false).await.is_err());
+
+        // 10. alg=HS256 signed with public key material
+        let hs256_tok = encode(
+            &Header {
+                alg: Algorithm::HS256,
+                kid: Some(key.kid.clone()),
+                ..Default::default()
+            },
+            &base_claims("clean-savar-prod", now),
+            &EncodingKey::from_secret(key.n_b64.as_bytes()),
+        )
+        .unwrap();
+        assert!(verifier.verify_id_token(&hs256_tok, false).await.is_err());
+
+        // 11. Unknown kid (bounded refresh rate: cooldown prevents repeated JWKS fetches!)
+        let unknown_kid_tok = sign_claims_with_kid(
+            &key,
+            "nonexistent-kid-999",
+            &base_claims("clean-savar-prod", now),
+        );
+        assert!(verifier
+            .verify_id_token(&unknown_kid_tok, false)
+            .await
+            .is_err());
+        assert!(verifier
+            .verify_id_token(&unknown_kid_tok, false)
+            .await
+            .is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        task.abort();
     }
 
     #[test]
@@ -646,6 +711,7 @@ mod tests {
             auth_time: Some(1700000000),
             phone_number: None,
             email: None,
+            email_verified: None,
             name: None,
             firebase: Some(FirebaseIdentitiesHolder {
                 identities: Some(FirebaseIdentities {
@@ -656,13 +722,10 @@ mod tests {
             }),
         };
 
-        assert_eq!(claims.extract_phone_number(), Some("+8801715883210".to_string()));
-    }
-
-    #[test]
-    fn verifier_uses_explicit_project_id() {
-        let verifier = FirebaseVerifier::from_project_id_or_env(Some("clean-savar"));
-        assert_eq!(verifier.project_id(), "clean-savar");
+        assert_eq!(
+            claims.extract_phone_number(),
+            Some("+8801715883210".to_string())
+        );
     }
 
     #[tokio::test]

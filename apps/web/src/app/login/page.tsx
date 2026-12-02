@@ -9,7 +9,6 @@ import { StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useCleanSavar } from '@/context/CleanSavarContext';
 import { ROLE_LABELS_BN } from '@/lib/savar-data';
-import { isAllowedDevEmail, isUserApprovedAdmin } from '@/lib/dev-store';
 import { getUserCanonicalRole, isDeveloperUser } from '@/lib/rbac';
 import type { UserRole } from '@/lib/types';
 
@@ -62,18 +61,6 @@ export default function LoginPage() {
               {ROLE_DEFAULT_ROUTE[profile.user.role].label}
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </Link>
-
-            {profile.user.role !== 'admin' &&
-            (isAllowedDevEmail(profile.user.email) ||
-              isUserApprovedAdmin(profile.user.phone, profile.user.email)) ? (
-              <Link
-                href="/admin"
-                className="inline-flex min-h-11 items-center gap-2 rounded-md border border-[#15803D] bg-[#F0FDF4] px-4 text-sm font-bold text-[#14532D] hover:bg-[#DCFCE7]"
-              >
-                <ShieldCheck className="h-4 w-4 text-[#15803D]" />
-                অ্যাডমিন কমান্ড ড্যাশবোর্ড
-              </Link>
-            ) : null}
 
             {isDeveloperUser(profile.user) ? (
               <Link

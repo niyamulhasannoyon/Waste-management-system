@@ -38,6 +38,8 @@ impl Modify for SecurityAddon {
         crate::routes::auth::me,
         crate::routes::auth::logout,
         crate::routes::auth::erase_account,
+        crate::routes::auth::list_admin_users,
+        crate::routes::auth::provision_admin_user,
         crate::routes::auth::purge_retention,
         crate::routes::wards::list_wards,
         crate::routes::wards::resolve_ward,
