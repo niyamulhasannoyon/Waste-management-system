@@ -49,20 +49,17 @@ android {
         create("release") {
             keyAlias = keystoreProperties.getProperty("keyAlias")
                 ?: System.getenv("KEY_ALIAS")
-                ?: "upload"
             keyPassword = keystoreProperties.getProperty("keyPassword")
                 ?: System.getenv("KEY_PASSWORD")
             storePassword = keystoreProperties.getProperty("storePassword")
                 ?: System.getenv("STORE_PASSWORD")
             enableV1Signing = true
             enableV2Signing = true
-            storeFile = (keystoreProperties.getProperty("storeFile") ?: System.getenv("STORE_FILE") ?: "upload-keystore.jks").let { path ->
-                val appFile = file(path)
-                val rootFile = rootProject.file(path)
-                when {
-                    appFile.exists() -> appFile
-                    rootFile.exists() -> rootFile
-                    else -> appFile
+            val storePath = keystoreProperties.getProperty("storeFile")
+                ?: System.getenv("STORE_FILE")
+            if (!storePath.isNullOrBlank()) {
+                storeFile = file(storePath).let { appFile ->
+                    if (appFile.exists()) appFile else rootProject.file(storePath)
                 }
             }
         }
@@ -72,12 +69,29 @@ android {
         release {
             val releaseSigning = signingConfigs.getByName("release")
             val releaseStoreFile = releaseSigning.storeFile
-            val hasValidReleaseKeystore = (keystorePropertiesFile.exists() || System.getenv("STORE_FILE") != null) &&
-                releaseStoreFile != null && releaseStoreFile.exists()
-            signingConfig = if (hasValidReleaseKeystore) {
-                releaseSigning
-            } else {
-                signingConfigs.getByName("debug")
+            val hasValidReleaseKeystore = !releaseSigning.keyAlias.isNullOrBlank() &&
+                !releaseSigning.keyPassword.isNullOrBlank() &&
+                !releaseSigning.storePassword.isNullOrBlank() &&
+                releaseStoreFile != null &&
+                releaseStoreFile.exists()
+            val allowUnsigned = System.getenv("ALLOW_UNSIGNED_RELEASE")
+                ?.equals("true", ignoreCase = true) == true
+
+            signingConfig = when {
+                hasValidReleaseKeystore -> releaseSigning
+                allowUnsigned -> null
+                else -> {
+                    val requestedTasks = gradle.startParameter.taskNames
+                    val isReleaseTask = requestedTasks.any {
+                        it.contains("release", ignoreCase = true)
+                    }
+                    if (isReleaseTask) {
+                        throw GradleException(
+                            "Release signing credentials missing: provide android/key.properties or STORE_FILE, STORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD (or set ALLOW_UNSIGNED_RELEASE=true for unsigned CI verification). Debug signing fallback is disabled.",
+                        )
+                    }
+                    null
+                }
             }
             isMinifyEnabled = true
             isShrinkResources = true

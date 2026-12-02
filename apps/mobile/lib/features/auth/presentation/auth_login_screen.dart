@@ -280,7 +280,15 @@ class _AuthLoginScreenState extends ConsumerState<AuthLoginScreen> {
         },
         verificationFailed: (FirebaseAuthException e) {
           debugPrint('Firebase verificationFailed: ${e.code} ${e.message}');
-          if (mounted && !_otpSent) {
+          if (!mounted) return;
+          if (kReleaseMode) {
+            setState(() {
+              _isSendingOtp = false;
+              _isError = true;
+              _statusMessage =
+                  'SMS OTP যাচাইকরণ এই মুহূর্তে সম্পন্ন হয়নি। দয়া করে Google দিয়ে সাইন-ইন করুন।';
+            });
+          } else if (!_otpSent) {
             _fallbackToApiOtp(rawPhone);
           }
         },
@@ -306,7 +314,17 @@ class _AuthLoginScreenState extends ConsumerState<AuthLoginScreen> {
       debugPrint(
         'Firebase verifyPhoneNumber not available: $firebaseErr. Falling back to direct API challenge.',
       );
-      await _fallbackToApiOtp(rawPhone);
+      if (kReleaseMode) {
+        if (!mounted) return;
+        setState(() {
+          _isSendingOtp = false;
+          _isError = true;
+          _statusMessage =
+              'ফোন OTP সেবা পাওয়া যায়নি। Google দিয়ে নিরাপদে সাইন-ইন করুন।';
+        });
+      } else {
+        await _fallbackToApiOtp(rawPhone);
+      }
     }
   }
 

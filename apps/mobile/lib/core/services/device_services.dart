@@ -111,7 +111,7 @@ final apiClientProvider = Provider<core.CleanSavarApiClient>((ref) {
   final resolvedUrl = definedBaseUrl.isNotEmpty
       ? definedBaseUrl
       : (kReleaseMode
-          ? 'https://clean-savar-api.onrender.com/api/v1'
+          ? 'https://clean-savar.shuttle.app/api/v1'
           : (kIsWeb
               ? 'http://localhost:8080/api/v1'
               : 'http://10.0.2.2:8080/api/v1'));
