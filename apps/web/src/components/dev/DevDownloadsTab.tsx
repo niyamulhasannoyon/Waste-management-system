@@ -152,7 +152,7 @@ export function DevDownloadsTab({
           <a
             href={
               process.env.NEXT_PUBLIC_APK_DOWNLOAD_URL ||
-              `${process.env.NEXT_PUBLIC_APK_RELEASE_BASE_URL || 'https://github.com/niyamulhasan/Waste-management-system/releases/latest/download'}/clean-savar-universal-release.apk`
+              `${process.env.NEXT_PUBLIC_APK_RELEASE_BASE_URL || 'https://github.com/niyamulhasannoyon/Waste-management-system/releases/latest/download'}/clean-savar-universal-release.apk`
             }
             rel="noopener noreferrer"
             className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-700 hover:text-white"

@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 
 const DEFAULT_RELEASE_BASE =
-  'https://github.com/niyamulhasan/Waste-management-system/releases/latest/download';
+  'https://github.com/niyamulhasannoyon/Waste-management-system/releases/latest/download';
 
 const RELEASE_BASE_URL = (
   process.env.NEXT_PUBLIC_APK_RELEASE_BASE_URL || DEFAULT_RELEASE_BASE
@@ -78,7 +78,7 @@ const INSTALL_STEPS = [
 export default function DownloadPage() {
   const [downloadToast, setDownloadToast] = useState<string | null>(null);
 
-  const notifyDownload = (fileName: string, version = 'v2.1.0') => {
+  const notifyDownload = (fileName: string, version = 'v2.2.0+9') => {
     setDownloadToast(`অফিশিয়াল রিলিজ ডাউনলোড শুরু হয়েছে: ${fileName} (${version})`);
     setTimeout(() => setDownloadToast(null), 4000);
   };
@@ -99,7 +99,7 @@ export default function DownloadPage() {
             <div className="flex flex-wrap items-center gap-2">
               <div className="inline-flex items-center gap-2 rounded-full border border-[#BBF7D0] bg-white px-3 py-1 text-xs font-semibold text-[#14532D]">
                 <span className="h-2 w-2 rounded-full bg-[#15803D]" aria-hidden="true" />
-                অফিশিয়াল রিলিজ · সংস্করণ ২.১.০ (Build 8)
+                অফিশিয়াল রিলিজ · সংস্করণ ২.২.০ (Build 9)
               </div>
               <a
                 href={CHECKSUMS_URL}
@@ -127,7 +127,7 @@ export default function DownloadPage() {
                 href={UNIVERSAL_APK_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                onClick={() => notifyDownload('clean-savar-universal-release.apk', 'v2.1.0+8')}
+                onClick={() => notifyDownload('clean-savar-universal-release.apk', 'v2.2.0+9')}
                 className="inline-flex min-h-12 items-center justify-center gap-2.5 rounded-lg bg-[#15803D] px-6 py-3 text-sm font-bold text-white shadow-md transition-all hover:bg-[#14532D] hover:shadow-lg focus:outline-hidden focus:ring-2 focus:ring-[#15803D] focus:ring-offset-2"
               >
                 <ArrowDownToLine className="h-5 w-5" aria-hidden="true" />
@@ -135,7 +135,7 @@ export default function DownloadPage() {
               </a>
 
               <span className="text-xs text-[#64748B] sm:text-left">
-                অ্যান্ড্রয়েড ৮.০+ সমর্থিত · সংস্করণ ২.১.০ (Build 8) · স্বাক্ষরিত ও চেকসাম যাচাইকৃত
+                অ্যান্ড্রয়েড ৮.০+ সমর্থিত · সংস্করণ ২.২.০ (Build 9) · স্বাক্ষরিত ও চেকসাম যাচাইকৃত
               </span>
             </div>
           </div>
@@ -146,7 +146,7 @@ export default function DownloadPage() {
                 <Smartphone className="h-12 w-12 text-[#15803D]" aria-hidden="true" />
               </div>
               <p className="mt-4 text-base font-bold text-[#0F172A]">Clean Savar Mobile</p>
-              <p className="font-metric text-xs text-[#64748B]">v2.1.0+8 · Release Build</p>
+              <p className="font-metric text-xs text-[#64748B]">v2.2.0+9 · Release Build</p>
               <div className="mt-3 flex items-center gap-1.5 rounded-full bg-[#DCFCE7] px-3 py-1 text-xs font-semibold text-[#14532D]">
                 <ShieldCheck className="h-4 w-4" aria-hidden="true" />
                 GitHub Releases · SHA-256 Verified
@@ -224,7 +224,7 @@ export default function DownloadPage() {
                 href={ARM64_APK_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                onClick={() => notifyDownload('clean-savar-arm64-v8a-release.apk', 'v2.1.0+8')}
+                onClick={() => notifyDownload('clean-savar-arm64-v8a-release.apk', 'v2.2.0+9')}
                 className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9]"
               >
                 ARM64 (আধুনিক ফোন)
@@ -233,7 +233,7 @@ export default function DownloadPage() {
                 href={ARMV7_APK_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                onClick={() => notifyDownload('clean-savar-armeabi-v7a-release.apk', 'v2.1.0+8')}
+                onClick={() => notifyDownload('clean-savar-armeabi-v7a-release.apk', 'v2.2.0+9')}
                 className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9]"
               >
                 ARMv7 (পুরোনো ৩২-বিট)
