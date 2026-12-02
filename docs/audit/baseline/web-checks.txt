@@ -1,0 +1,44 @@
+
+> @clean-savar/web@2.1.0 typecheck
+> tsc --noEmit
+
+
+> @clean-savar/web@2.1.0 lint
+> eslint .
+
+
+> @clean-savar/web@2.1.0 test
+> vitest run
+
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - ESM syntax in a file loaded as CommonJS (vitest.config.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.1.0 /Users/niyamulhasan/Desktop/Code/Waste management system/apps/web
+
+ ✓ src/__tests__/utils.test.ts (7 tests) 5ms
+ ✓ src/__tests__/auth-google-route.test.ts (2 tests) 14ms
+stderr | src/__tests__/api-client.test.ts > Unified Clean Savar API Client > never fabricates base64 data URIs when uploadDumpPhoto fails
+Backend /uploads/photo unavailable, attempting direct Supabase CDN upload: ApiError: সার্ভার ত্রুটি
+    at fetchJson (/Users/niyamulhasan/Desktop/Code/Waste management system/apps/web/src/lib/api-client.ts:249:11)
+    at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
+    at uploadDumpPhoto (/Users/niyamulhasan/Desktop/Code/Waste management system/apps/web/src/lib/api-client.ts:731:12)
+    at /Users/niyamulhasan/Desktop/Code/Waste management system/apps/web/src/__tests__/api-client.test.ts:114:5
+    at async file:///Users/niyamulhasan/Desktop/Code/Waste%20management%20system/apps/web/node_modules/vitest/dist/chunks/run.CjdgFZiW.js:2801:20 {
+  status: 500,
+  code: 'HTTP_500',
+  messageBn: 'সার্ভার ত্রুটি',
+  isNetworkError: false
+}
+
+ ✓ src/__tests__/dev-analytics.test.ts (6 tests) 53ms
+ ✓ src/__tests__/api-client.test.ts (11 tests) 38ms
+ ✓ src/__tests__/context.test.tsx (1 test) 78ms
+ ✓ src/__tests__/rbac.test.tsx (19 tests) 167ms
+ ✓ src/__tests__/components.test.tsx (7 tests) 228ms
+
+ Test Files  7 passed (7)
+      Tests  53 passed (53)
+   Start at  06:31:18
+   Duration  1.72s (environment 67%, setup 17%, tests 6%, import 6%, transform 3%, worker 1%)
+

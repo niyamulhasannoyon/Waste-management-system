@@ -1,0 +1,37 @@
+   Compiling clean-savar-api v2.1.0 (/Users/niyamulhasan/Desktop/Code/Waste management system/apps/api)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.71s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running tests/api_integration.rs (target/debug/deps/api_integration-c9d1fe4b3e661e8d)
+
+running 4 tests
+test phone_login_verifies_firebase_token_and_issues_session ... FAILED
+test otp_rbac_pickup_masking_and_account_erasure_work_end_to_end ... FAILED
+test health_openapi_and_security_headers_work_against_postgis ... ok
+test wards_etag_304_and_spatial_resolve_work ... ok
+
+failures:
+
+---- phone_login_verifies_firebase_token_and_issues_session stdout ----
+
+thread 'phone_login_verifies_firebase_token_and_issues_session' (3378089) panicked at tests/api_integration.rs:506:5:
+assertion `left == right` failed
+  left: 415
+ right: 200
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- otp_rbac_pickup_masking_and_account_erasure_work_end_to_end stdout ----
+
+thread 'otp_rbac_pickup_masking_and_account_erasure_work_end_to_end' (3378088) panicked at tests/api_integration.rs:306:5:
+assertion `left == right` failed
+  left: 403
+ right: 200
+
+
+failures:
+    otp_rbac_pickup_masking_and_account_erasure_work_end_to_end
+    phone_login_verifies_firebase_token_and_issues_session
+
+test result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+error: test failed, to rerun pass `--test api_integration`

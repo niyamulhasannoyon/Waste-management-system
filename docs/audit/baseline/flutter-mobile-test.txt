@@ -1,0 +1,249 @@
+00:00 +0: loading /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/phone_auth_test.dart
+00:00 +0: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: (setUpAll)
+00:00 +0: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/phone_auth_test.dart: (setUpAll)
+00:00 +0: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Citizen home displays required Savar sections and nav tabs
+00:00 +1: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Citizen home displays required Savar sections and nav tabs
+00:00 +1 -1: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Citizen home displays required Savar sections and nav tabs
+00:00 +1 -1: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/phone_auth_test.dart: Phone Auth & Firebase Integration Flow Tests Collector login rejects non-collector role with 403 exception [E]
+  Expected: throws <Instance of 'CleanSavarApiException'> with `statusCode`: <403>
+    Actual: <Closure: () => Future<OtpAuthResult>>
+     Which: returned a Future that emitted <Instance of 'OtpAuthResult'>
+  
+  package:matcher                                     expect
+  package:flutter_test/src/widget_tester.dart 473:18  expect
+  test/phone_auth_test.dart 214:7                     main.<fn>.<fn>
+  
+00:00 +1 -2: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Citizen home displays required Savar sections and nav tabs
+00:00 +1 -2: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/phone_auth_test.dart: Phone Auth & Firebase Integration Flow Tests Collector login rejects admin/pouro_admin role directing to web portal [E]
+  Should have thrown CleanSavarApiException 403
+  package:matcher                  fail
+  test/phone_auth_test.dart 246:9  main.<fn>.<fn>
+  
+00:00 +2 -2: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Citizen home displays required Savar sections and nav tabs
+00:00 +3 -2: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Citizen home displays required Savar sections and nav tabs
+00:00 +3 -2: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/phone_auth_test.dart: Phone Auth & Firebase Integration Flow Tests UI handles Firebase phone auth fallback to direct API challenge seamlessly
+Firebase verifyPhoneNumber not available: [core/no-app] No Firebase App '[DEFAULT]' has been created - call Firebase.initializeApp(). Falling back to direct API challenge.
+00:01 +4 -2: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Citizen home displays required Savar sections and nav tabs
+00:01 +5 -2: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Citizen home displays required Savar sections and nav tabs
+══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════
+The following TestFailure was thrown running a test:
+Expected: exactly one matching candidate
+  Actual: _TextWidgetFinder:<Found 0 widgets with text "শুভ সকাল, রাফি": []>
+   Which: means none were found but one was expected
+
+When the exception was thrown, this was the stack:
+#4      main.<anonymous closure> (file:///Users/niyamulhasan/Desktop/Code/Waste%20management%20system/apps/mobile/test/widget_test.dart:258:5)
+<asynchronous suspension>
+#5      testWidgets.<anonymous closure>.<anonymous closure> (package:flutter_test/src/widget_tester.dart:192:15)
+<asynchronous suspension>
+#6      TestWidgetsFlutterBinding._runTestBody (package:flutter_test/src/binding.dart:1968:5)
+<asynchronous suspension>
+<asynchronous suspension>
+(elided one frame from package:stack_trace)
+
+This was caught by the test expectation on the following line:
+  file:///Users/niyamulhasan/Desktop/Code/Waste%20management%20system/apps/mobile/test/widget_test.dart line 258
+The test description was:
+  Citizen home displays required Savar sections and nav tabs
+════════════════════════════════════════════════════════════════════════════════════════════════════
+00:01 +5 -3: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/phone_auth_test.dart: Phone Auth & Firebase Integration Flow Tests Google sign-in button completes login and transitions to Citizen shell cleanly
+00:01 +5 -3: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Citizen home displays required Savar sections and nav tabs [E]
+  Test failed. See exception logs above.
+  The test description was: Citizen home displays required Savar sections and nav tabs
+  
+Warning: At least one test in this suite creates an HttpClient. When running a test suite that uses
+TestWidgetsFlutterBinding, all HTTP requests will return status code 400, and no network request
+will actually be made. Any test expecting a real network connection and status code will fail.
+To test code that needs an HttpClient, provide your own HttpClient implementation to the code under
+test, so that your test can consistently provide a testable response to the code under test.
+00:01 +5 -3: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/phone_auth_test.dart: Phone Auth & Firebase Integration Flow Tests Google sign-in button completes login and transitions to Citizen shell cleanly
+GoogleSignIn native attempt note: UnimplementedError
+00:01 +6 -3: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Report Garbage bottom sheet opens and submits report
+00:01 +6 -3: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/phone_auth_test.dart: Phone Auth & Firebase Integration Flow Tests Google sign-in fallback with custom phone number transitions cleanly without getting stuck
+GoogleSignIn native attempt note: UnimplementedError
+00:01 +7 -3: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Report Garbage bottom sheet opens and submits report
+══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════
+The following StateError was thrown running a test:
+Bad state: No element
+
+When the exception was thrown, this was the stack:
+#0      Iterable.single (dart:core/iterable.dart:694:25)
+#1      WidgetController.element (package:flutter_test/src/controller.dart:887:30)
+#2      WidgetController.dragUntilVisible.<anonymous closure> (package:flutter_test/src/controller.dart:2488:38)
+<asynchronous suspension>
+#3      TestAsyncUtils.guard.<anonymous closure> (package:flutter_test/src/test_async_utils.dart:130:27)
+<asynchronous suspension>
+#4      WidgetController.scrollUntilVisible.<anonymous closure> (package:flutter_test/src/controller.dart:2438:7)
+<asynchronous suspension>
+#5      TestAsyncUtils.guard.<anonymous closure> (package:flutter_test/src/test_async_utils.dart:130:27)
+<asynchronous suspension>
+#6      main.<anonymous closure> (file:///Users/niyamulhasan/Desktop/Code/Waste%20management%20system/apps/mobile/test/widget_test.dart:310:5)
+<asynchronous suspension>
+#7      testWidgets.<anonymous closure>.<anonymous closure> (package:flutter_test/src/widget_tester.dart:192:15)
+<asynchronous suspension>
+#8      TestWidgetsFlutterBinding._runTestBody (package:flutter_test/src/binding.dart:1968:5)
+<asynchronous suspension>
+<asynchronous suspension>
+(elided one frame from package:stack_trace)
+
+The test description was:
+  Report Garbage bottom sheet opens and submits report
+════════════════════════════════════════════════════════════════════════════════════════════════════
+00:01 +7 -4: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Report Garbage bottom sheet opens and submits report [E]
+  Test failed. See exception logs above.
+  The test description was: Report Garbage bottom sheet opens and submits report
+  
+00:01 +7 -4: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Role switcher toggles to Collector Mode with high-contrast UI
+══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════
+The following StateError was thrown running a test:
+Bad state: No element
+
+When the exception was thrown, this was the stack:
+#0      Iterable.single (dart:core/iterable.dart:694:25)
+#1      WidgetController.element (package:flutter_test/src/controller.dart:887:30)
+#2      WidgetController.dragUntilVisible.<anonymous closure> (package:flutter_test/src/controller.dart:2488:38)
+<asynchronous suspension>
+#3      TestAsyncUtils.guard.<anonymous closure> (package:flutter_test/src/test_async_utils.dart:130:27)
+<asynchronous suspension>
+#4      WidgetController.scrollUntilVisible.<anonymous closure> (package:flutter_test/src/controller.dart:2438:7)
+<asynchronous suspension>
+#5      TestAsyncUtils.guard.<anonymous closure> (package:flutter_test/src/test_async_utils.dart:130:27)
+<asynchronous suspension>
+#6      main.<anonymous closure> (file:///Users/niyamulhasan/Desktop/Code/Waste%20management%20system/apps/mobile/test/widget_test.dart:338:5)
+<asynchronous suspension>
+#7      testWidgets.<anonymous closure>.<anonymous closure> (package:flutter_test/src/widget_tester.dart:192:15)
+<asynchronous suspension>
+#8      TestWidgetsFlutterBinding._runTestBody (package:flutter_test/src/binding.dart:1968:5)
+<asynchronous suspension>
+<asynchronous suspension>
+(elided one frame from package:stack_trace)
+
+The test description was:
+  Role switcher toggles to Collector Mode with high-contrast UI
+════════════════════════════════════════════════════════════════════════════════════════════════════
+00:02 +7 -5: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Role switcher toggles to Collector Mode with high-contrast UI [E]
+  Test failed. See exception logs above.
+  The test description was: Role switcher toggles to Collector Mode with high-contrast UI
+  
+00:02 +7 -5: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Collector QR scan sheet requires matching bin tag without platform camera in tests
+══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════
+The following StateError was thrown running a test:
+Bad state: No element
+
+When the exception was thrown, this was the stack:
+#0      Iterable.first (dart:core/iterable.dart:663:7)
+#1      _FirstFinderMixin.filter (package:flutter_test/src/finders.dart:1383:28)
+#3      Iterable.isEmpty (dart:core/iterable.dart:560:33)
+#4      WidgetController.dragUntilVisible.<anonymous closure> (package:flutter_test/src/controller.dart:2477:52)
+#6      TestAsyncUtils.guard (package:flutter_test/src/test_async_utils.dart:74:41)
+#7      WidgetController.dragUntilVisible (package:flutter_test/src/controller.dart:2475:27)
+#8      WidgetController.scrollUntilVisible.<anonymous closure> (package:flutter_test/src/controller.dart:2438:13)
+#10     TestAsyncUtils.guard (package:flutter_test/src/test_async_utils.dart:74:41)
+#11     WidgetController.scrollUntilVisible (package:flutter_test/src/controller.dart:2426:27)
+#12     main.<anonymous closure> (file:///Users/niyamulhasan/Desktop/Code/Waste%20management%20system/apps/mobile/test/widget_test.dart:401:18)
+<asynchronous suspension>
+#13     testWidgets.<anonymous closure>.<anonymous closure> (package:flutter_test/src/widget_tester.dart:192:15)
+<asynchronous suspension>
+#14     TestWidgetsFlutterBinding._runTestBody (package:flutter_test/src/binding.dart:1968:5)
+<asynchronous suspension>
+<asynchronous suspension>
+(elided 4 frames from dart:async, dart:async-patch, and package:stack_trace)
+
+The test description was:
+  Collector QR scan sheet requires matching bin tag without platform camera in tests
+════════════════════════════════════════════════════════════════════════════════════════════════════
+00:02 +7 -6: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Collector QR scan sheet requires matching bin tag without platform camera in tests [E]
+  Test failed. See exception logs above.
+  The test description was: Collector QR scan sheet requires matching bin tag without platform camera in tests
+  
+00:02 +7 -6: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Request Pickup bottom sheet supports recurring weekly schedule and submits
+00:02 +8 -6: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Citizen Profile executes OTP challenge and verifies session
+00:02 +9 -6: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Auth screen supports Citizen OTP login and logout
+══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════
+The following TestFailure was thrown running a test:
+Expected: exactly one matching candidate
+  Actual: _TextWidgetFinder:<Found 0 widgets with text "নাগরিক লগইন": []>
+   Which: means none were found but one was expected
+
+When the exception was thrown, this was the stack:
+#4      main.<anonymous closure> (file:///Users/niyamulhasan/Desktop/Code/Waste%20management%20system/apps/mobile/test/widget_test.dart:483:5)
+<asynchronous suspension>
+#5      testWidgets.<anonymous closure>.<anonymous closure> (package:flutter_test/src/widget_tester.dart:192:15)
+<asynchronous suspension>
+#6      TestWidgetsFlutterBinding._runTestBody (package:flutter_test/src/binding.dart:1968:5)
+<asynchronous suspension>
+<asynchronous suspension>
+(elided one frame from package:stack_trace)
+
+This was caught by the test expectation on the following line:
+  file:///Users/niyamulhasan/Desktop/Code/Waste%20management%20system/apps/mobile/test/widget_test.dart line 483
+The test description was:
+  Auth screen supports Citizen OTP login and logout
+════════════════════════════════════════════════════════════════════════════════════════════════════
+00:03 +9 -7: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Auth screen supports Citizen OTP login and logout [E]
+  Test failed. See exception logs above.
+  The test description was: Auth screen supports Citizen OTP login and logout
+  
+00:03 +9 -7: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Auth screen rejects non-collector phone on Collector tab and accepts collector OTP
+Firebase verifyPhoneNumber not available: [core/no-app] No Firebase App '[DEFAULT]' has been created - call Firebase.initializeApp(). Falling back to direct API challenge.
+══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════
+The following TestFailure was thrown running a test:
+Expected: exactly one matching candidate
+  Actual: _TextContainingWidgetFinder:<Found 0 widgets with text containing এই নম্বরটি পৌরসভার
+নিবন্ধিত পরিচ্ছন্নতাকর্মী হিসেবে যুক্ত নয়: []>
+   Which: means none were found but one was expected
+
+When the exception was thrown, this was the stack:
+#4      main.<anonymous closure> (file:///Users/niyamulhasan/Desktop/Code/Waste%20management%20system/apps/mobile/test/widget_test.dart:534:5)
+<asynchronous suspension>
+#5      testWidgets.<anonymous closure>.<anonymous closure> (package:flutter_test/src/widget_tester.dart:192:15)
+<asynchronous suspension>
+#6      TestWidgetsFlutterBinding._runTestBody (package:flutter_test/src/binding.dart:1968:5)
+<asynchronous suspension>
+<asynchronous suspension>
+(elided one frame from package:stack_trace)
+
+This was caught by the test expectation on the following line:
+  file:///Users/niyamulhasan/Desktop/Code/Waste%20management%20system/apps/mobile/test/widget_test.dart line 534
+The test description was:
+  Auth screen rejects non-collector phone on Collector tab and accepts collector OTP
+════════════════════════════════════════════════════════════════════════════════════════════════════
+00:03 +9 -8: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Auth screen rejects non-collector phone on Collector tab and accepts collector OTP [E]
+  Test failed. See exception logs above.
+  The test description was: Auth screen rejects non-collector phone on Collector tab and accepts collector OTP
+  
+00:03 +9 -8: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Offline demo buttons open Citizen & Collector demo modes cleanly
+══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════
+The following TestFailure was thrown running a test:
+Expected: exactly one matching candidate
+  Actual: _TextWidgetFinder:<Found 0 widgets with text "শুভ সকাল, রাফি": []>
+   Which: means none were found but one was expected
+
+When the exception was thrown, this was the stack:
+#4      main.<anonymous closure> (file:///Users/niyamulhasan/Desktop/Code/Waste%20management%20system/apps/mobile/test/widget_test.dart:604:5)
+<asynchronous suspension>
+#5      testWidgets.<anonymous closure>.<anonymous closure> (package:flutter_test/src/widget_tester.dart:192:15)
+<asynchronous suspension>
+#6      TestWidgetsFlutterBinding._runTestBody (package:flutter_test/src/binding.dart:1968:5)
+<asynchronous suspension>
+<asynchronous suspension>
+(elided one frame from package:stack_trace)
+
+This was caught by the test expectation on the following line:
+  file:///Users/niyamulhasan/Desktop/Code/Waste%20management%20system/apps/mobile/test/widget_test.dart line 604
+The test description was:
+  Offline demo buttons open Citizen & Collector demo modes cleanly
+════════════════════════════════════════════════════════════════════════════════════════════════════
+00:03 +9 -9: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Offline demo buttons open Citizen & Collector demo modes cleanly [E]
+  Test failed. See exception logs above.
+  The test description was: Offline demo buttons open Citizen & Collector demo modes cleanly
+  
+00:03 +9 -9: /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: (tearDownAll)
+00:03 +9 -9: Some tests failed.
+
+Failing tests:
+  /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/phone_auth_test.dart: Phone Auth & Firebase Integration Flow Tests Collector login rejects admin/pouro_admin role directing to web portal
+  /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/phone_auth_test.dart: Phone Auth & Firebase Integration Flow Tests Collector login rejects non-collector role with 403 exception
+  /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Auth screen rejects non-collector phone on Collector tab and accepts collector OTP
+  /Users/niyamulhasan/Desktop/Code/Waste management system/apps/mobile/test/widget_test.dart: Auth screen supports Citizen OTP login and logout
+  ... and 5 more

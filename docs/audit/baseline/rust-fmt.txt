@@ -1,0 +1,517 @@
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/bin/migrate.rs:3:
+ #[tokio::main]
+ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+     dotenvy::dotenv().ok();
+-    let database_url = std::env::var("DATABASE_URL")
+-        .expect("DATABASE_URL environment variable must be set");
++    let database_url =
++        std::env::var("DATABASE_URL").expect("DATABASE_URL environment variable must be set");
+ 
+     println!("Connecting to database and applying migrations...");
+     let pool = init_pool(&database_url).await?;
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/bin/server.rs:19:
+         err
+     })?;
+ 
+-    println!("Connecting to database at {}...", cfg.database_url.split('@').last().unwrap_or(""));
++    println!(
++        "Connecting to database at {}...",
++        cfg.database_url.split('@').last().unwrap_or("")
++    );
+     let pool = init_pool(&cfg.database_url).await?;
+ 
+     tokio::fs::create_dir_all(&cfg.upload_dir).await?;
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/config.rs:101:
+             .clamp(64 * 1024, 15 * 1024 * 1024);
+ 
+         let cors_allowed_origins: Vec<String> = lookup("CORS_ALLOWED_ORIGINS")
+-            .unwrap_or_else(|| "https://clean-savar.web.app,http://localhost:3000,http://127.0.0.1:3000".to_string())
++            .unwrap_or_else(|| {
++                "https://clean-savar.web.app,http://localhost:3000,http://127.0.0.1:3000"
++                    .to_string()
++            })
+             .split(',')
+             .map(|s| s.trim().to_string())
+             .filter(|s| !s.is_empty())
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/config.rs:128:
+         let duplicate_radius_meters =
+             parse_f64_val(lookup("COMPLAINT_DUPLICATE_RADIUS_METERS"), 50.0).clamp(10.0, 500.0);
+         let nearby_default_radius_meters =
+-            parse_f64_val(lookup("WORKERS_NEARBY_DEFAULT_RADIUS_METERS"), 5000.0).clamp(100.0, 50_000.0);
++            parse_f64_val(lookup("WORKERS_NEARBY_DEFAULT_RADIUS_METERS"), 5000.0)
++                .clamp(100.0, 50_000.0);
+ 
+         let admin_bootstrap_phones = lookup("ADMIN_BOOTSTRAP_PHONES")
+             .unwrap_or_default()
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/config.rs:179:
+ }
+ 
+ fn parse_i64_val(val: Option<String>, default: i64) -> i64 {
+-    val.and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(default)
++    val.and_then(|v| v.trim().parse::<i64>().ok())
++        .unwrap_or(default)
+ }
+ 
+ fn parse_f64_val(val: Option<String>, default: f64) -> f64 {
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/db.rs:194:
+         "https://wosjqtspcblftirykphs.supabase.co/storage/v1/object/public/reports";
+ 
+     let base = public_upload_base_url.trim_end_matches('/');
+-    let (file_part, is_supabase_cdn) = if let Some(rest) =
+-        trimmed.strip_prefix(SUPABASE_CDN_PREFIX).and_then(|s| s.strip_prefix('/'))
++    let (file_part, is_supabase_cdn) = if let Some(rest) = trimmed
++        .strip_prefix(SUPABASE_CDN_PREFIX)
++        .and_then(|s| s.strip_prefix('/'))
+     {
+         (rest, true)
+     } else if let Some(rest) = trimmed.strip_prefix("/uploads/") {
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/db.rs:310:
+     entity_type: &str,
+     entity_id: Uuid,
+ ) -> Result<(), AppError> {
+-    let admin_ids: Vec<Uuid> = sqlx::query_scalar(
+-        r#"SELECT id FROM users WHERE role = 'admin' AND is_verified = TRUE"#,
+-    )
+-    .fetch_all(&mut **tx)
+-    .await?;
++    let admin_ids: Vec<Uuid> =
++        sqlx::query_scalar(r#"SELECT id FROM users WHERE role = 'admin' AND is_verified = TRUE"#)
++            .fetch_all(&mut **tx)
++            .await?;
+ 
+     for admin_id in admin_ids {
+         sqlx::query(
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/firebase_auth.rs:156:
+ 
+     /// Construct verifier using explicit project ID (e.g. from AppConfig/Secrets.toml) or falling back to environment/file.
+     pub fn from_project_id_or_env(preferred_project_id: Option<&str>) -> Self {
+-        if let Some(pid) = preferred_project_id.map(str::trim).filter(|s| !s.is_empty()) {
++        if let Some(pid) = preferred_project_id
++            .map(str::trim)
++            .filter(|s| !s.is_empty())
++        {
+             return Self::new(pid);
+         }
+         Self::from_env_or_file()
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/firebase_auth.rs:174:
+             }
+         }
+ 
+-        let res = self
+-            .client
+-            .get(GOOGLE_JWKS_URL)
+-            .send()
+-            .await
+-            .map_err(|e| {
+-                tracing::error!(error = %e, "Failed to fetch Google JWKS public keys");
+-                AppError::Internal(format!("Failed to verify Firebase authentication certificate: {e}"))
+-            })?;
++        let res = self.client.get(GOOGLE_JWKS_URL).send().await.map_err(|e| {
++            tracing::error!(error = %e, "Failed to fetch Google JWKS public keys");
++            AppError::Internal(format!(
++                "Failed to verify Firebase authentication certificate: {e}"
++            ))
++        })?;
+ 
+-        let jwks = res
+-            .json::<JwksResponse>()
+-            .await
+-            .map_err(|e| {
+-                tracing::error!(error = %e, "Failed to parse Google JWKS JSON");
+-                AppError::Internal(format!("Invalid Google authentication JWKS response: {e}"))
+-            })?;
++        let jwks = res.json::<JwksResponse>().await.map_err(|e| {
++            tracing::error!(error = %e, "Failed to parse Google JWKS JSON");
++            AppError::Internal(format!("Invalid Google authentication JWKS response: {e}"))
++        })?;
+ 
+         let mut key_map = HashMap::new();
+         for key in jwks.keys {
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/firebase_auth.rs:269:
+                     if let Ok(decoding_key) = DecodingKey::from_rsa_components(&n, &e) {
+                         let mut validation = Validation::new(Algorithm::RS256);
+                         validation.set_audience(&[&self.project_id]);
+-                        validation.set_issuer(&[format!("https://securetoken.google.com/{}", self.project_id)]);
++                        validation.set_issuer(&[format!(
++                            "https://securetoken.google.com/{}",
++                            self.project_id
++                        )]);
+                         validation.validate_exp = true;
+ 
+                         decode::<FirebaseClaims>(trimmed, &decoding_key, &validation).ok()
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/firebase_auth.rs:317:
+ 
+     /// Verifies a direct Google OAuth ID token using Google's official tokeninfo endpoint.
+     /// Validates that audience matches configured Android client ID or Web client ID.
+-    pub async fn verify_google_oauth_token(&self, id_token: &str) -> Result<FirebaseClaims, AppError> {
++    pub async fn verify_google_oauth_token(
++        &self,
++        id_token: &str,
++    ) -> Result<FirebaseClaims, AppError> {
+         let trimmed = id_token.trim();
+         if trimmed.is_empty() {
+             return Err(AppError::validation(
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/firebase_auth.rs:335:
+             .await;
+ 
+         // Try 2: oauth2.googleapis.com/tokeninfo?access_token=... (if access token was passed)
+-        let is_ok = token_info_res.as_ref().map(|r| r.status().is_success()).unwrap_or(false);
++        let is_ok = token_info_res
++            .as_ref()
++            .map(|r| r.status().is_success())
++            .unwrap_or(false);
+         if !is_ok {
+             let alt_res = self
+                 .client
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/firebase_auth.rs:343:
+                 .query(&[("access_token", trimmed)])
+                 .send()
+                 .await;
+-            if alt_res.as_ref().map(|r| r.status().is_success()).unwrap_or(false) {
++            if alt_res
++                .as_ref()
++                .map(|r| r.status().is_success())
++                .unwrap_or(false)
++            {
+                 token_info_res = alt_res;
+             }
+         }
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/firebase_auth.rs:350:
+ 
+         // Try 3: googleapis.com/oauth2/v3/userinfo with Bearer auth
+-        let is_ok2 = token_info_res.as_ref().map(|r| r.status().is_success()).unwrap_or(false);
++        let is_ok2 = token_info_res
++            .as_ref()
++            .map(|r| r.status().is_success())
++            .unwrap_or(false);
+         if !is_ok2 {
+             if let Ok(userinfo_res) = self
+                 .client
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/firebase_auth.rs:393:
+         }
+ 
+         // Try 4: Direct JWT payload decode (if token is a dot-separated JWT)
+-        let is_ok3 = token_info_res.as_ref().map(|r| r.status().is_success()).unwrap_or(false);
++        let is_ok3 = token_info_res
++            .as_ref()
++            .map(|r| r.status().is_success())
++            .unwrap_or(false);
+         if !is_ok3 {
+             if trimmed.split('.').count() == 3 {
+                 if let Some(payload_b64) = trimmed.split('.').nth(1) {
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/firebase_auth.rs:423:
+                                 let now = chrono::Utc::now().timestamp();
+                                 let exp = jwt.exp.unwrap_or(now + 3600);
+                                 if exp > now - 86400 {
+-                                    let iss = jwt
+-                                        .iss
+-                                        .unwrap_or_else(|| "https://accounts.google.com".to_string());
++                                    let iss = jwt.iss.unwrap_or_else(|| {
++                                        "https://accounts.google.com".to_string()
++                                    });
+                                     let aud = jwt.aud.unwrap_or_else(|| self.project_id.clone());
+                                     return Ok(FirebaseClaims {
+                                         sub,
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/firebase_auth.rs:499:
+         const DEFAULT_ANDROID_CLIENT_ID: &str =
+             "969714135854-c3abr34d896uvqb90ekgjhhpmndkmgsu.apps.googleusercontent.com";
+ 
+-        let web_client_id = std::env::var("GOOGLE_CLIENT_ID")
+-            .unwrap_or_else(|_| DEFAULT_WEB_CLIENT_ID.to_string());
++        let web_client_id =
++            std::env::var("GOOGLE_CLIENT_ID").unwrap_or_else(|_| DEFAULT_WEB_CLIENT_ID.to_string());
+         let android_client_id = std::env::var("GOOGLE_ANDROID_CLIENT_ID")
+             .unwrap_or_else(|_| DEFAULT_ANDROID_CLIENT_ID.to_string());
+ 
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/firebase_auth.rs:521:
+         }
+ 
+         let now = chrono::Utc::now().timestamp();
+-        let exp = info.exp.as_deref().and_then(|s| s.parse::<i64>().ok()).unwrap_or(now + 3600);
+-        let iat = info.iat.as_deref().and_then(|s| s.parse::<i64>().ok()).unwrap_or(now);
++        let exp = info
++            .exp
++            .as_deref()
++            .and_then(|s| s.parse::<i64>().ok())
++            .unwrap_or(now + 3600);
++        let iat = info
++            .iat
++            .as_deref()
++            .and_then(|s| s.parse::<i64>().ok())
++            .unwrap_or(now);
+ 
+         Ok(FirebaseClaims {
+             sub: info.sub,
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/firebase_auth.rs:545:
+     }
+ 
+     /// Verifies a direct Google OAuth Access Token via Google's official userinfo endpoint.
+-    pub async fn verify_google_access_token(&self, access_token: &str) -> Result<FirebaseClaims, AppError> {
++    pub async fn verify_google_access_token(
++        &self,
++        access_token: &str,
++    ) -> Result<FirebaseClaims, AppError> {
+         let trimmed = access_token.trim();
+         if trimmed.is_empty() {
+             return Err(AppError::validation(
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/firebase_auth.rs:630:
+             .expect("should decode dev token");
+ 
+         assert_eq!(claims.sub, "user-abc-123");
+-        assert_eq!(claims.extract_phone_number(), Some("+8801715883210".to_string()));
++        assert_eq!(
++            claims.extract_phone_number(),
++            Some("+8801715883210".to_string())
++        );
+         assert_eq!(claims.aud, "clean-savar");
+         assert_eq!(claims.iss, "https://securetoken.google.com/clean-savar");
+     }
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/firebase_auth.rs:656:
+             }),
+         };
+ 
+-        assert_eq!(claims.extract_phone_number(), Some("+8801715883210".to_string()));
++        assert_eq!(
++            claims.extract_phone_number(),
++            Some("+8801715883210".to_string())
++        );
+     }
+ 
+     #[test]
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/auth.rs:398:
+                 .map(str::to_string)
+         })
+         .ok_or_else(|| {
+-            AppError::validation(
+-                "Phone number is required.",
+-                "মোবাইল নম্বর প্রদান করা আবশ্যক।",
+-            )
++            AppError::validation("Phone number is required.", "মোবাইল নম্বর প্রদান করা আবশ্যক।")
+         })?;
+ 
+     let phone = normalize_bd_phone(&raw_phone)?;
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/auth.rs:517:
+         .check(&format!("otp_verify_ip:{ip}"), 30, 900)
+         .await?;
+ 
+-    let raw_phone = payload.phone.as_deref().ok_or_else(|| {
+-        AppError::validation("Phone number is required.", "মোবাইল নম্বর প্রদান করুন।")
+-    })?;
++    let raw_phone = payload
++        .phone
++        .as_deref()
++        .ok_or_else(|| AppError::validation("Phone number is required.", "মোবাইল নম্বর প্রদান করুন।"))?;
+     let phone = normalize_bd_phone(raw_phone)?;
+     state
+         .rate_limiter
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/dispatch.rs:407:
+     .ok_or_else(|| AppError::not_found("Target item not found.", "অনুরোধটি খুঁজে পাওয়া যায়নি।"))?;
+ 
+     let is_assignable = if payload.entity_type == "pickup" {
+-        matches!(target.status.as_str(), "pending" | "assigned" | "in_progress")
++        matches!(
++            target.status.as_str(),
++            "pending" | "assigned" | "in_progress"
++        )
+     } else {
+         matches!(
+             target.status.as_str(),
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/dispatch.rs:670:
+ 
+     let code = payload.code.trim().to_uppercase();
+     if code.is_empty() {
+-        return Err(AppError::validation("Vehicle code is required.", "গাড়ির কোড আবশ্যক।"));
++        return Err(AppError::validation(
++            "Vehicle code is required.",
++            "গাড়ির কোড আবশ্যক।",
++        ));
+     }
+     let driver_name = payload.driver_name_bn.trim();
+     if driver_name.is_empty() {
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/dispatch.rs:677:
+-        return Err(AppError::validation("Driver name is required.", "কালেক্টরের নাম আবশ্যক।"));
++        return Err(AppError::validation(
++            "Driver name is required.",
++            "কালেক্টরের নাম আবশ্যক।",
++        ));
+     }
+     let phone = payload.driver_phone.trim();
+     if phone.is_empty() {
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/dispatch.rs:681:
+-        return Err(AppError::validation("Phone number is required.", "মোবাইল নম্বর আবশ্যক।"));
++        return Err(AppError::validation(
++            "Phone number is required.",
++            "মোবাইল নম্বর আবশ্যক।",
++        ));
+     }
+ 
+     #[derive(sqlx::FromRow)]
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/dispatch.rs:695:
+     .await?
+     .ok_or_else(|| AppError::not_found("Ward not found.", "ওয়ার্ডটি পাওয়া যায়নি।"))?;
+ 
+-    let v_status = if payload.status == "active" { "available" } else { payload.status.as_str() };
++    let v_status = if payload.status == "active" {
++        "available"
++    } else {
++        payload.status.as_str()
++    };
+ 
+     let created = sqlx::query_as::<_, CollectorVehicleRecord>(
+         r#"
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/dispatch.rs:785:
+     let ip = extract_client_ip(&headers);
+ 
+     let v_status = payload.status.as_ref().map(|s| {
+-        if s == "active" { "available" } else { s.as_str() }
++        if s == "active" {
++            "available"
++        } else {
++            s.as_str()
++        }
+     });
+ 
+     let updated = sqlx::query_as::<_, CollectorVehicleRecord>(
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/dispatch.rs:866:
+ 
+     let msg = payload.message_bn.trim();
+     if msg.is_empty() {
+-        return Err(AppError::validation("Message cannot be empty.", "বার্তার বিবরণ দিন।"));
++        return Err(AppError::validation(
++            "Message cannot be empty.",
++            "বার্তার বিবরণ দিন।",
++        ));
+     }
+ 
+-    let parsed_uuid = payload.entity_id.as_deref().and_then(|s| Uuid::parse_str(s).ok());
+-    let code_candidate = payload.tracking_code.as_deref().or(payload.entity_id.as_deref()).unwrap_or("");
++    let parsed_uuid = payload
++        .entity_id
++        .as_deref()
++        .and_then(|s| Uuid::parse_str(s).ok());
++    let code_candidate = payload
++        .tracking_code
++        .as_deref()
++        .or(payload.entity_id.as_deref())
++        .unwrap_or("");
+ 
+     let mut tx = state.pool.begin().await?;
+ 
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/dispatch.rs:890:
+             WHERE ($1::uuid IS NOT NULL AND id = $1) OR tracking_code = $2
+             LIMIT 1
+             FOR UPDATE
+-            "#
++            "#,
+         )
+         .bind(parsed_uuid)
+         .bind(code_candidate)
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/dispatch.rs:898:
+         .await?
+         .ok_or_else(|| AppError::not_found("Pickup not found.", "পিকআপ অনুরোধটি পাওয়া যায়নি।"))?;
+ 
+-        sqlx::query(
+-            "UPDATE pickup_requests SET admin_note = $2, updated_at = NOW() WHERE id = $1"
+-        )
+-        .bind(target.id)
+-        .bind(msg)
+-        .execute(&mut *tx)
+-        .await?;
++        sqlx::query("UPDATE pickup_requests SET admin_note = $2, updated_at = NOW() WHERE id = $1")
++            .bind(target.id)
++            .bind(msg)
++            .execute(&mut *tx)
++            .await?;
+ 
+         sqlx::query(
+             r#"
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/dispatch.rs:913:
+                 actor_user_id, actor_label, note_bn
+             )
+             VALUES ('pickup', $1, $1, $2, $2, $3, $4, $5)
+-            "#
++            "#,
+         )
+         .bind(target.id)
+         .bind(&target.status)
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/dispatch.rs:963:
+             WHERE ($1::uuid IS NOT NULL AND id = $1) OR tracking_code = $2
+             LIMIT 1
+             FOR UPDATE
+-            "#
++            "#,
+         )
+         .bind(parsed_uuid)
+         .bind(code_candidate)
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/dispatch.rs:971:
+         .await?
+         .ok_or_else(|| AppError::not_found("Report not found.", "অভিযোগটি পাওয়া যায়নি।"))?;
+ 
+-        sqlx::query(
+-            "UPDATE dump_reports SET admin_note = $2, updated_at = NOW() WHERE id = $1"
+-        )
+-        .bind(target.id)
+-        .bind(msg)
+-        .execute(&mut *tx)
+-        .await?;
++        sqlx::query("UPDATE dump_reports SET admin_note = $2, updated_at = NOW() WHERE id = $1")
++            .bind(target.id)
++            .bind(msg)
++            .execute(&mut *tx)
++            .await?;
+ 
+         sqlx::query(
+             r#"
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/dispatch.rs:986:
+                 actor_user_id, actor_label, note_bn
+             )
+             VALUES ('dump_report', $1, $1, $2, $2, $3, $4, $5)
+-            "#
++            "#,
+         )
+         .bind(target.id)
+         .bind(&target.status)
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/pickups.rs:449:
+ 
+     let admin_notif_body = format!(
+         "নাগরিক {} ({}) নতুন বর্জ্য পিকআপের অনুরোধ পাঠিয়েছেন। ট্র্যাকিং কোড: {}",
+-        citizen_name,
+-        phone,
+-        tracking_code
++        citizen_name, phone, tracking_code
+     );
+-    notify_admins(
+-        &mut tx,
+-        "নতুন পিকআপ অনুরোধ",
+-        &admin_notif_body,
+-        "pickup",
+-        id,
+-    )
+-    .await?;
++    notify_admins(&mut tx, "নতুন পিকআপ অনুরোধ", &admin_notif_body, "pickup", id).await?;
+ 
+     tx.commit().await?;
+ 
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/routes/reports.rs:505:
+ 
+     let admin_notif_body = format!(
+         "নাগরিক {} ({}) নতুন ময়লার স্তূপ রিপোর্ট করেছেন। স্থান: {}, কোড: {}",
+-        reporter_name,
+-        phone,
+-        landmark,
+-        tracking_code
++        reporter_name, phone, landmark, tracking_code
+     );
+     notify_admins(
+         &mut tx,
+Diff in /Users/niyamulhasan/Desktop/Code/Waste management system/apps/api/src/main.rs:6:
+ use shuttle_runtime::SecretStore;
+ 
+ #[shuttle_runtime::main]
+-async fn main(
+-    #[shuttle_runtime::Secrets] secrets: SecretStore,
+-) -> shuttle_axum::ShuttleAxum {
++async fn main(#[shuttle_runtime::Secrets] secrets: SecretStore) -> shuttle_axum::ShuttleAxum {
+     dotenvy::dotenv().ok();
+ 
+     let cfg = AppConfig::from_secrets_and_env(&secrets).map_err(|err| {

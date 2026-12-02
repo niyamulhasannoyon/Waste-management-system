@@ -1,0 +1,51 @@
+   Compiling clean-savar-api v2.1.0 (/Users/niyamulhasan/Desktop/Code/Waste management system/apps/api)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.04s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running tests/security_baseline.rs (target/debug/deps/security_baseline-c5e0a777180f5936)
+
+running 8 tests
+test endpoint_authorization_and_idor_matrix_baseline ... MATRIX | GET /api/v1/health | anon=200 | citizen=200 | collector=200 | partner=200 | admin=200
+MATRIX | GET /api/v1/openapi.json | anon=200 | citizen=200 | collector=200 | partner=200 | admin=200
+MATRIX | GET /api/v1/auth/me | anon=401 | citizen=200 | collector=200 | partner=200 | admin=200
+MATRIX | GET /api/v1/analytics/public | anon=200 | citizen=200 | collector=200 | partner=200 | admin=200
+MATRIX | GET /api/v1/analytics/summary | anon=401 | citizen=403 | collector=403 | partner=403 | admin=200
+MATRIX | POST /api/v1/admin/retention/purge | anon=401 | citizen=403 | collector=403 | partner=403 | admin=200
+MATRIX | GET /api/v1/wards | anon=200 | citizen=200 | collector=200 | partner=200 | admin=200
+MATRIX | GET /api/v1/wards/resolve?lat=23.8483&lng=90.2602 | anon=200 | citizen=200 | collector=200 | partner=200 | admin=200
+MATRIX | GET /api/v1/pickups | anon=401 | citizen=200 | collector=200 | partner=403 | admin=200
+MATRIX | POST /api/v1/pickups | anon=401 | citizen=400 | collector=400 | partner=403 | admin=400
+MATRIX | GET /api/v1/pickups/track/CS-PK-02101-HZWH5C | anon=200 | citizen=200 | collector=200 | partner=200 | admin=200
+MATRIX | PATCH /api/v1/pickups/34a4ab70-f55b-4237-96c5-d23aa055a1eb/status | anon=401 | citizen=403 | collector=403 | partner=403 | admin=200
+MATRIX | GET /api/v1/reports/public | anon=200 | citizen=200 | collector=200 | partner=200 | admin=200
+MATRIX | GET /api/v1/reports | anon=401 | citizen=200 | collector=200 | partner=403 | admin=200
+MATRIX | POST /api/v1/reports | anon=401 | citizen=400 | collector=400 | partner=403 | admin=400
+MATRIX | GET /api/v1/reports/track/CS-DR-01200-NRLKL9 | anon=200 | citizen=200 | collector=200 | partner=200 | admin=200
+MATRIX | PATCH /api/v1/reports/59472481-2734-4f6a-a93a-4786adb3d8a0/status | anon=401 | citizen=403 | collector=404 | partner=403 | admin=404
+MATRIX | GET /api/v1/dispatch/vehicles | anon=401 | citizen=403 | collector=200 | partner=403 | admin=200
+MATRIX | POST /api/v1/dispatch/vehicles | anon=401 | citizen=403 | collector=403 | partner=403 | admin=400
+MATRIX | PATCH /api/v1/dispatch/vehicles/59472481-2734-4f6a-a93a-4786adb3d8a0 | anon=401 | citizen=403 | collector=403 | partner=403 | admin=404
+MATRIX | PATCH /api/v1/dispatch/vehicles/11111111-1111-4111-8111-111111111102/location | anon=401 | citizen=403 | collector=403 | partner=403 | admin=200
+MATRIX | POST /api/v1/dispatch/assign | anon=401 | citizen=403 | collector=403 | partner=403 | admin=404
+MATRIX | POST /api/v1/admin/message | anon=401 | citizen=403 | collector=403 | partner=403 | admin=404
+MATRIX | GET /api/v1/workers/nearby?lat=23.8483&lng=90.2602 | anon=401 | citizen=403 | collector=403 | partner=403 | admin=200
+MATRIX | PATCH /api/v1/collector/tasks/59472481-2734-4f6a-a93a-4786adb3d8a0/complete | anon=401 | citizen=403 | collector=400 | partner=403 | admin=400
+MATRIX | POST /api/v1/collector/sync | anon=401 | citizen=403 | collector=400 | partner=403 | admin=400
+MATRIX | GET /api/v1/partner/lots | anon=401 | citizen=403 | collector=403 | partner=200 | admin=200
+MATRIX | POST /api/v1/partner/lots | anon=401 | citizen=403 | collector=403 | partner=403 | admin=400
+MATRIX | POST /api/v1/partner/lots/59472481-2734-4f6a-a93a-4786adb3d8a0/claim | anon=401 | citizen=403 | collector=403 | partner=404 | admin=403
+MATRIX | POST /api/v1/partner/lots/59472481-2734-4f6a-a93a-4786adb3d8a0/collect | anon=401 | citizen=403 | collector=403 | partner=404 | admin=404
+MATRIX | GET /api/v1/notifications | anon=401 | citizen=200 | collector=200 | partner=200 | admin=200
+MATRIX | PATCH /api/v1/notifications/59472481-2734-4f6a-a93a-4786adb3d8a0/read | anon=401 | citizen=404 | collector=404 | partner=404 | admin=404
+MATRIX | POST /api/v1/uploads/photo | anon=400 | citizen=400 | collector=400 | partner=400 | admin=400
+ok
+test f01_dev_token_bypass_grants_admin_session_in_production_config ... ok
+test f02_unsigned_jwt_accepted_without_signature_verification ... ok
+test f03_client_supplied_phone_claims_seeded_admin_account ... ok
+test f04_client_role_and_email_privilege_escalation ... ok
+test f06_permissive_rls_policies_present_in_database ... ok
+test f08_missing_connect_info_collapses_rate_limit_into_global_unknown_bucket ... ok
+test f09_cors_allows_arbitrary_vercel_and_shuttle_origins ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.72s
+

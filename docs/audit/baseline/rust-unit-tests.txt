@@ -1,0 +1,42 @@
+   Compiling clean-savar-api v2.1.0 (/Users/niyamulhasan/Desktop/Code/Waste management system/apps/api)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.40s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src/lib.rs (target/debug/deps/clean_savar_api-d5cf84ca768c7409)
+
+running 17 tests
+test db::tests::masks_phone_safely ... ok
+test db::tests::normalizes_valid_bd_phones_and_rejects_invalid_prefixes ... ok
+test db::tests::enforces_savar_bounds ... ok
+test db::tests::escapes_ilike_wildcards_and_generates_random_codes ... ok
+test auth::tests::hmac_digest_is_64_hex_and_deterministic ... ok
+test auth::tests::otp_is_always_six_digits_and_token_is_long ... ok
+test auth::tests::extract_client_ip_ignores_untrusted_forwarded_headers ... ok
+test firebase_auth::tests::extracts_phone_from_nested_firebase_identities ... ok
+test auth::tests::constant_time_eq_verifies_exact_and_mismatched_digests ... ok
+test routes::pickups::tests::enforces_valid_pickup_state_transitions ... ok
+test routes::reports::tests::enforces_valid_report_state_transitions ... ok
+test db::tests::validates_uploaded_photo_urls_only ... FAILED
+test routes::uploads::tests::detects_magic_bytes_and_reencodes_without_metadata ... ok
+test openapi::tests::openapi_spec_contains_paths_security_and_schemas ... ok
+test firebase_auth::tests::verifier_uses_explicit_project_id ... ok
+test firebase_auth::tests::parses_dev_token_in_dev_mode ... ok
+test firebase_auth::tests::rejects_empty_or_malformed_token ... ok
+
+failures:
+
+---- db::tests::validates_uploaded_photo_urls_only stdout ----
+
+thread 'db::tests::validates_uploaded_photo_urls_only' (3376702) panicked at src/db.rs:435:9:
+assertion `left == right` failed
+  left: "http://localhost:8080/uploads/550e8400-e29b-41d4-a716-446655440000.jpg"
+ right: "/uploads/550e8400-e29b-41d4-a716-446655440000.jpg"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    db::tests::validates_uploaded_photo_urls_only
+
+test result: FAILED. 16 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+error: test failed, to rerun pass `--lib`
