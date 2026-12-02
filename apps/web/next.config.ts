@@ -69,7 +69,7 @@ export default function nextConfig(phase: string): NextConfig {
       const apiTarget = (
         process.env.INTERNAL_API_URL ||
         process.env.NEXT_PUBLIC_API_URL ||
-        'https://clean-savar-api.onrender.com/api/v1'
+        'https://clean-savar.shuttle.app/api/v1'
       ).replace(/\/$/, '');
       const uploadsBase = apiTarget.replace(/\/api\/v1\/?$/, '/uploads');
 
@@ -81,10 +81,6 @@ export default function nextConfig(phase: string): NextConfig {
         {
           source: '/uploads/:path*',
           destination: `${uploadsBase}/:path*`,
-        },
-        {
-          source: '/downloads/clean-savar.apk',
-          destination: '/clean-savar.apk',
         },
       ];
     },

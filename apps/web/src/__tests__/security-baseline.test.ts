@@ -156,5 +156,29 @@ describe('Phase 1 Security Hardening Regression Tests (Web)', () => {
       }
     }
     expect(violations).toEqual([]);
+
+    // F-11: Verify no binary APK artifacts remain committed under apps/web/public
+    const publicDir = path.resolve(srcDir, '..', 'public');
+    const apkFiles: string[] = [];
+    const walkPublic = (dir: string) => {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walkPublic(full);
+        } else if (entry.name.toLowerCase().endsWith('.apk')) {
+          apkFiles.push(path.relative(publicDir, full));
+        }
+      }
+    };
+    walkPublic(publicDir);
+    expect(apkFiles).toEqual([]);
+
+    const downloadPage = fs.readFileSync(
+      path.join(srcDir, 'app', 'download', 'page.tsx'),
+      'utf8',
+    );
+    expect(downloadPage).toContain('SHA256SUMS.txt');
+    expect(downloadPage).not.toContain('href="/clean-savar.apk"');
   });
 });

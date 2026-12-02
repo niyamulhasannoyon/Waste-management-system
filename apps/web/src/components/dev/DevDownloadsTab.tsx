@@ -150,12 +150,15 @@ export function DevDownloadsTab({
           </button>
 
           <a
-            href="/clean-savar.apk"
-            download="clean-savar.apk"
+            href={
+              process.env.NEXT_PUBLIC_APK_DOWNLOAD_URL ||
+              `${process.env.NEXT_PUBLIC_APK_RELEASE_BASE_URL || 'https://github.com/niyamulhasan/Waste-management-system/releases/latest/download'}/clean-savar-universal-release.apk`
+            }
+            rel="noopener noreferrer"
             className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-700 hover:text-white"
           >
             <ArrowDownToLine className="h-3.5 w-3.5 text-emerald-400" />
-            <span>অফিসিয়াল APK টেস্ট</span>
+            <span>অফিসিয়াল APK রিলিজ</span>
           </a>
 
           <button
