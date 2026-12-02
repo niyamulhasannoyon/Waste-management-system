@@ -7,6 +7,7 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use clean_savar_api::{
     build_router, config::AppConfig, db::AppState, firebase_auth::FirebaseVerifier,
+    storage::StorageConfig,
 };
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, PgPool};
@@ -190,8 +191,7 @@ async fn setup_test_db() -> PgPool {
         .await
         .expect("connect to local PostGIS test database");
 
-    sqlx::migrate!("./migrations")
-        .run(&pool)
+    clean_savar_api::db::run_migrations(&pool)
         .await
         .expect("apply migrations");
 
@@ -199,12 +199,21 @@ async fn setup_test_db() -> PgPool {
 }
 
 fn prod_like_config(upload_dir: &std::path::Path) -> AppConfig {
+    let upload_dir_str = upload_dir.to_string_lossy().into_owned();
     AppConfig {
         app_env: "production".to_string(),
         database_url: String::new(),
+        db_max_connections: 5,
+        db_acquire_timeout_secs: 5,
+        db_statement_timeout_ms: 10_000,
+        retention_purge_interval_hours: 0,
         bind_addr: "127.0.0.1:0".to_string(),
-        upload_dir: upload_dir.to_string_lossy().into_owned(),
+        upload_dir: upload_dir_str.clone(),
         public_upload_base_url: "https://cdn.cleansavar.example/uploads".to_string(),
+        storage: StorageConfig::Local {
+            upload_dir: upload_dir_str,
+            public_upload_base_url: "https://cdn.cleansavar.example/uploads".to_string(),
+        },
         max_upload_bytes: 5 * 1024 * 1024,
         cors_allowed_origins: vec!["https://clean-savar.example".to_string()],
         trusted_proxy_ips: vec![],
@@ -541,10 +550,22 @@ async fn f04_login_never_escalates_role_and_admin_provisioning_revokes_sessions(
     .await;
     assert_eq!(forbidden_prov.status, 403);
 
-    // 3. Seeded admin promotes user to `collector` via audited POST /api/v1/admin/users
+    // 3. Provisioned test admin promotes user to `collector` via audited POST /api/v1/admin/users
+    let adm_uniq = Uuid::new_v4().as_u128() % 1_000_000;
+    let adm_phone = format!("01789-{adm_uniq:06}");
+    let adm_digits: String = adm_phone.chars().filter(|c| c.is_ascii_digit()).collect();
+    let adm_e164 = format!("+88{adm_digits}");
+    let adm_uid: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (phone, full_name, role, ward_id, is_verified) VALUES ($1, 'Test Admin', 'admin', 5, TRUE) RETURNING id",
+    )
+    .bind(&adm_phone)
+    .fetch_one(&server.pool)
+    .await
+    .expect("seed ephemeral test admin");
+
     let adm_jwt = sign_rs256_jwt(
         &server.rsa_key,
-        phone_claims("clean-savar-prod", "+8801711240100", "uid-seeded-admin"),
+        phone_claims("clean-savar-prod", &adm_e164, "uid-seeded-admin"),
     );
     let adm_login = send_http(
         server.addr,
@@ -599,6 +620,7 @@ async fn f04_login_never_escalates_role_and_admin_provisioning_revokes_sessions(
     )
     .await;
     cleanup_user_by_id(&server.pool, uid).await;
+    cleanup_user_by_id(&server.pool, adm_uid).await;
 }
 
 /// F-06 (P0) Fixed: Permissive `USING(true)` / `WITH CHECK(true)` RLS policies are dropped and
@@ -707,17 +729,122 @@ async fn f09_cors_rejects_unlisted_vercel_and_shuttle_origins() {
     );
 }
 
+/// F-13 (P1) Fixed: Production migrations strip demo user/vehicle/partner fixtures while
+/// keeping all 15 canonical Savar Pourashava ward/union geographies intact.
+#[tokio::test]
+async fn f13_demo_accounts_stripped_while_wards_preserved() {
+    let pool = setup_test_db().await;
+
+    let wards_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM wards WHERE is_active = TRUE")
+        .fetch_one(&pool)
+        .await
+        .expect("count canonical wards");
+    assert!(
+        wards_count >= 15,
+        "All 15 official Savar wards/unions must remain active: {wards_count}"
+    );
+
+    let demo_users: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM users WHERE is_demo = TRUE OR id::text LIKE 'aaaa1111-%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count demo users");
+    assert_eq!(
+        demo_users, 0,
+        "F-13: zero demo users allowed after migration 0007"
+    );
+
+    let demo_vehicles: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM collector_vehicles WHERE is_demo = TRUE OR id::text LIKE '11111111-%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count demo vehicles");
+    assert_eq!(
+        demo_vehicles, 0,
+        "F-13: zero demo vehicles allowed after migration 0007"
+    );
+}
+
 /// Phase 1 Endpoint & Authorization Matrix verification against hardened router + PostGIS.
 #[tokio::test]
 async fn endpoint_authorization_and_idor_matrix_hardened() {
     let pool = setup_test_db().await;
     let server = spawn_server(pool, true).await;
 
-    let login_role = |phone_e164: &'static str, uid_tag: &'static str| {
+    let uniq = Uuid::new_v4().as_u128() % 1_000_000;
+    let cit_phone = format!("01781-{uniq:06}");
+    let col_phone = format!("01782-{uniq:06}");
+    let par_phone = format!("01783-{uniq:06}");
+    let adm_phone = format!("01784-{uniq:06}");
+
+    let seed_user = |phone: &str, role: &str, name: &str| {
+        let pool = server.pool.clone();
+        let phone = phone.to_string();
+        let role = role.to_string();
+        let name = name.to_string();
+        async move {
+            let uid: Uuid = sqlx::query_scalar(
+                r#"
+                INSERT INTO users (phone, full_name, role, ward_id, is_verified)
+                VALUES ($1, $2, $3, 5, TRUE)
+                RETURNING id
+                "#,
+            )
+            .bind(phone)
+            .bind(name)
+            .bind(role)
+            .fetch_one(&pool)
+            .await
+            .expect("seed ephemeral matrix test user");
+            uid
+        }
+    };
+
+    let cit_uid = seed_user(&cit_phone, "citizen", "Matrix Citizen").await;
+    let col_uid = seed_user(&col_phone, "collector", "Matrix Collector").await;
+    let par_uid = seed_user(&par_phone, "partner", "Matrix Partner").await;
+    let adm_uid = seed_user(&adm_phone, "admin", "Matrix Admin").await;
+
+    let col_veh_code = format!("TST-VAN-{}", uniq % 100_000);
+    let col_veh_id: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO collector_vehicles (user_id, code, vehicle_type, driver_name_bn, driver_phone, ward_id, current_location, status)
+        VALUES ($1, $2, 'rickshaw_van', 'Matrix Collector', $3, 5, ST_SetSRID(ST_MakePoint(90.2535, 23.8412), 4326), 'available')
+        RETURNING id
+        "#,
+    )
+    .bind(col_uid)
+    .bind(&col_veh_code)
+    .bind(&col_phone)
+    .fetch_one(&server.pool)
+    .await
+    .expect("seed collector vehicle for matrix test");
+
+    let par_org_id: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO partners (user_id, organization_name, contact_phone, ward_id, is_verified)
+        VALUES ($1, 'Matrix Recycling Partner', $2, 5, TRUE)
+        RETURNING id
+        "#,
+    )
+    .bind(par_uid)
+    .bind(&par_phone)
+    .fetch_one(&server.pool)
+    .await
+    .expect("seed verified partner org for matrix test");
+
+    let login_role = |phone_formatted: &str, uid_tag: &'static str| {
         let addr = server.addr;
+        let digits: String = phone_formatted
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .collect();
+        let phone_e164 = format!("+88{digits}");
         let tok = sign_rs256_jwt(
             &server.rsa_key,
-            phone_claims("clean-savar-prod", phone_e164, uid_tag),
+            phone_claims("clean-savar-prod", &phone_e164, uid_tag),
         );
         async move {
             let res = send_http(
@@ -742,10 +869,10 @@ async fn endpoint_authorization_and_idor_matrix_hardened() {
         }
     };
 
-    let (cit_tok, _cit_id) = login_role("+8801715883210", "m-cit").await;
-    let (col_tok, _col_id) = login_role("+8801712448910", "m-col").await;
-    let (par_tok, _par_id) = login_role("+8801755880001", "m-par").await;
-    let (adm_tok, _adm_id) = login_role("+8801711240100", "m-adm").await;
+    let (cit_tok, _cit_id) = login_role(&cit_phone, "m-cit").await;
+    let (col_tok, _col_id) = login_role(&col_phone, "m-col").await;
+    let (par_tok, _par_id) = login_role(&par_phone, "m-par").await;
+    let (adm_tok, _adm_id) = login_role(&adm_phone, "m-adm").await;
 
     let fake_uuid = Uuid::new_v4();
     let routes: Vec<(&str, String, Option<Value>, [u16; 5])> = vec![
@@ -906,5 +1033,17 @@ async fn endpoint_authorization_and_idor_matrix_hardened() {
             None,
         )
         .await;
+    }
+
+    let _ = sqlx::query("DELETE FROM partners WHERE id = $1")
+        .bind(par_org_id)
+        .execute(&server.pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM collector_vehicles WHERE id = $1")
+        .bind(col_veh_id)
+        .execute(&server.pool)
+        .await;
+    for uid in [cit_uid, col_uid, par_uid, adm_uid] {
+        cleanup_user_by_id(&server.pool, uid).await;
     }
 }

@@ -6,7 +6,6 @@ use axum::{
 use image::{imageops::FilterType, ImageFormat, ImageReader, Limits};
 use serde::Serialize;
 use std::io::Cursor;
-use tokio::fs;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -147,10 +146,6 @@ pub async fn upload_photo(
         .check(&format!("upload_ip:{ip}"), 40, 600)
         .await?;
 
-    fs::create_dir_all(&state.upload_dir)
-        .await
-        .map_err(|e| AppError::Internal(format!("failed to prepare upload dir: {e}")))?;
-
     while let Some(field) = multipart.next_field().await.map_err(|e| {
         AppError::validation(
             format!("Invalid multipart payload: {e}"),
@@ -202,12 +197,10 @@ pub async fn upload_photo(
                 .map_err(|e| AppError::Internal(format!("image worker panicked: {e}")))??;
 
         let object_key = format!("{}.{ext}", Uuid::new_v4());
-        let file_path = std::path::Path::new(&state.upload_dir).join(&object_key);
-
-        let _ = fs::write(&file_path, &clean_bytes).await;
-
-        let base = state.public_upload_base_url.trim_end_matches('/');
-        let url = format!("{base}/{object_key}");
+        let url = state
+            .storage
+            .put_object(&object_key, clean_bytes.clone(), mime)
+            .await?;
 
         return Ok((
             StatusCode::CREATED,

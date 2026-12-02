@@ -1,4 +1,4 @@
-use clean_savar_api::db::init_pool;
+use clean_savar_api::db::{init_pool, run_migrations};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -6,8 +6,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let database_url =
         std::env::var("DATABASE_URL").expect("DATABASE_URL environment variable must be set");
 
-    println!("Connecting to database and applying migrations...");
+    println!("Connecting to database and acquiring migration lock...");
     let pool = init_pool(&database_url).await?;
+    run_migrations(&pool).await?;
     println!("Migrations completed successfully!");
 
     let count: (i64,) = sqlx::query_as("SELECT count(*) FROM wards")

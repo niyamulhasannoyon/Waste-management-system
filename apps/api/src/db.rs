@@ -1,10 +1,10 @@
 use rand::{rngs::OsRng, RngCore};
 use sha2::{Digest, Sha256};
-use sqlx::{postgres::PgPoolOptions, PgPool, Postgres, Transaction};
-use std::{fmt::Write as _, net::IpAddr};
+use sqlx::{postgres::PgPoolOptions, Executor, PgPool, Postgres, Transaction};
+use std::{fmt::Write as _, net::IpAddr, time::Duration};
 use uuid::Uuid;
 
-use crate::{auth::RateLimiter, config::AppConfig, error::AppError};
+use crate::{auth::RateLimiter, config::AppConfig, error::AppError, storage::StorageBackend};
 
 /// Shared application state injected into Axum handlers.
 #[derive(Clone)]
@@ -13,6 +13,7 @@ pub struct AppState {
     pub is_production: bool,
     pub upload_dir: String,
     pub public_upload_base_url: String,
+    pub storage: StorageBackend,
     pub max_upload_bytes: usize,
     pub trusted_proxy_ips: Vec<IpAddr>,
     pub auth_secret: String,
@@ -44,6 +45,7 @@ impl AppState {
             is_production,
             upload_dir: cfg.upload_dir.clone(),
             public_upload_base_url: cfg.public_upload_base_url.clone(),
+            storage: StorageBackend::from_config(&cfg.storage),
             max_upload_bytes: cfg.max_upload_bytes,
             trusted_proxy_ips: cfg.trusted_proxy_ips.clone(),
             auth_secret: cfg.auth_secret.clone(),
@@ -63,15 +65,55 @@ impl AppState {
     }
 }
 
-/// Create the PostgreSQL connection pool and run embedded SQL migrations.
-pub async fn init_pool(database_url: &str) -> Result<PgPool, sqlx::Error> {
-    let pool = PgPoolOptions::new()
-        .max_connections(20)
+/// Create the PostgreSQL connection pool with bounded acquire/idle/statement timeouts.
+/// Does NOT run SQL migrations implicitly on worker startup; invoke `run_migrations` via
+/// the dedicated `migrate` binary during deployment rollouts.
+pub async fn init_pool_with_config(
+    database_url: &str,
+    max_connections: u32,
+    acquire_timeout_secs: u64,
+    statement_timeout_ms: u64,
+) -> Result<PgPool, sqlx::Error> {
+    PgPoolOptions::new()
+        .max_connections(max_connections)
+        .acquire_timeout(Duration::from_secs(acquire_timeout_secs))
+        .idle_timeout(Duration::from_secs(300))
+        .after_connect(move |conn, _meta| {
+            Box::pin(async move {
+                conn.execute(
+                    format!("SET statement_timeout = '{statement_timeout_ms}ms'").as_str(),
+                )
+                .await?;
+                Ok(())
+            })
+        })
         .connect(database_url)
+        .await
+}
+
+/// Create the PostgreSQL connection pool using default bounded pool settings.
+pub async fn init_pool(database_url: &str) -> Result<PgPool, sqlx::Error> {
+    init_pool_with_config(database_url, 20, 5, 10_000).await
+}
+
+/// Run embedded SQL migrations while holding a cluster-wide advisory lock.
+pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::Error> {
+    const MIGRATION_LOCK_KEY: i64 = 7_381_920_410_001;
+    let mut lock_conn = pool.acquire().await?;
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(MIGRATION_LOCK_KEY)
+        .execute(&mut *lock_conn)
         .await?;
 
-    sqlx::migrate!("./migrations").run(&pool).await?;
-    Ok(pool)
+    let migrate_res = sqlx::migrate!("./migrations").run(pool).await;
+
+    let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(MIGRATION_LOCK_KEY)
+        .execute(&mut *lock_conn)
+        .await;
+
+    migrate_res?;
+    Ok(())
 }
 
 /// Resolve a GPS coordinate (`lat`, `lng`) to a Savar ward/union ID in one query:

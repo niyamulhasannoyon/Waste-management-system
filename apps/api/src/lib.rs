@@ -6,6 +6,7 @@ pub mod firebase_auth;
 pub mod models;
 pub mod openapi;
 pub mod routes;
+pub mod storage;
 
 use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, Request, State},
@@ -60,13 +61,16 @@ pub fn build_router(state: AppState, cfg: &AppConfig) -> Router {
             HeaderName::from_static("x-device-id"),
         ]);
 
-    let uploads_service = Router::new()
-        .fallback_service(ServeDir::new(&cfg.upload_dir))
-        .layer(middleware::from_fn(upload_security_headers));
+    let mut router = Router::new().nest("/api/v1", routes::api_router());
 
-    Router::new()
-        .nest("/api/v1", routes::api_router())
-        .nest("/uploads", uploads_service)
+    if state.storage.is_local() {
+        let uploads_service = Router::new()
+            .fallback_service(ServeDir::new(&cfg.upload_dir))
+            .layer(middleware::from_fn(upload_security_headers));
+        router = router.nest("/uploads", uploads_service);
+    }
+
+    router
         .layer(DefaultBodyLimit::max(cfg.max_upload_bytes + 512 * 1024))
         .layer(middleware::from_fn_with_state(
             state.clone(),

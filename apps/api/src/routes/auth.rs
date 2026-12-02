@@ -1149,11 +1149,24 @@ pub async fn erase_account(
     .await?
     .rows_affected();
 
+    let pending_report_photos: Vec<serde_json::Value> = sqlx::query_scalar(
+        r#"
+        SELECT photo_urls
+        FROM dump_reports
+        WHERE user_id = $1
+          AND anonymized_at IS NULL
+        "#,
+    )
+    .bind(auth_user.user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
     let anonymized_reports = sqlx::query(
         r#"
         UPDATE dump_reports
         SET reporter_name = '',
             reporter_phone = '00000-000000',
+            photo_urls = '[]'::jsonb,
             location = w.centroid,
             anonymized_at = NOW(),
             updated_at = NOW()
@@ -1218,6 +1231,8 @@ pub async fn erase_account(
 
     tx.commit().await?;
 
+    delete_report_photo_arrays(&state, &pending_report_photos).await;
+
     Ok(Json(AccountEraseResponse {
         erased_user_id: auth_user.user_id,
         anonymized_pickups,
@@ -1225,6 +1240,133 @@ pub async fn erase_account(
         message: "Personal data has been anonymized and active sessions revoked.",
         message_bn: "আপনার ব্যক্তিগত তথ্য নিরাপদভাবে মুছে ফেলা হয়েছে এবং সেশন বাতিল করা হয়েছে।",
     }))
+}
+
+async fn delete_report_photo_arrays(state: &AppState, photo_arrays: &[serde_json::Value]) {
+    for entry in photo_arrays {
+        if let Some(items) = entry.as_array() {
+            for item in items {
+                if let Some(url) = item.as_str() {
+                    if let Some(key) = crate::storage::extract_object_key_from_url(
+                        url,
+                        &state.public_upload_base_url,
+                    ) {
+                        if let Err(err) = state.storage.delete_object(&key).await {
+                            tracing::warn!(object_key = %key, error = ?err, "failed to delete anonymized report image from storage");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Shared PII retention & storage purge executor used by both the admin endpoint and the
+/// background scheduler (`F-20`, `F-12`).
+pub async fn execute_retention_purge(
+    state: &AppState,
+    retention_days: i32,
+    ip: Option<&str>,
+    actor_user_id: Option<Uuid>,
+    actor_role: Option<&str>,
+    audit_action: &str,
+) -> Result<RetentionPurgeResponse, AppError> {
+    let days = retention_days.clamp(30, 3650);
+
+    let expired_photos: Vec<serde_json::Value> = sqlx::query_scalar(
+        r#"
+        SELECT photo_urls
+        FROM dump_reports
+        WHERE anonymized_at IS NULL
+          AND status IN ('cleared', 'rejected')
+          AND COALESCE(retention_until, created_at + make_interval(days => $1)) <= NOW()
+        "#,
+    )
+    .bind(days)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let _ = sqlx::query(
+        r#"
+        UPDATE dump_reports
+        SET photo_urls = '[]'::jsonb
+        WHERE anonymized_at IS NULL
+          AND status IN ('cleared', 'rejected')
+          AND COALESCE(retention_until, created_at + make_interval(days => $1)) <= NOW()
+        "#,
+    )
+    .bind(days)
+    .execute(&state.pool)
+    .await?;
+
+    let result = sqlx::query_as::<_, RetentionPurgeResponse>(
+        "SELECT purged_otps, purged_sessions, purged_idempotency, anonymized_pickups, anonymized_reports FROM purge_expired_pii($1)",
+    )
+    .bind(days)
+    .fetch_one(&state.pool)
+    .await?;
+
+    delete_report_photo_arrays(state, &expired_photos).await;
+
+    record_audit_log(
+        &state.pool,
+        actor_user_id,
+        actor_role,
+        audit_action,
+        None,
+        None,
+        ip,
+        serde_json::json!({
+            "retention_days": days,
+            "purged_otps": result.purged_otps,
+            "purged_sessions": result.purged_sessions,
+            "purged_idempotency": result.purged_idempotency,
+            "anonymized_pickups": result.anonymized_pickups,
+            "anonymized_reports": result.anonymized_reports,
+        }),
+    )
+    .await?;
+
+    Ok(result)
+}
+
+/// Spawn a periodic background worker executing `execute_retention_purge` every `interval_hours`.
+pub fn spawn_retention_purge_task(state: AppState, interval_hours: u64) {
+    if interval_hours == 0 {
+        return;
+    }
+    let period = std::time::Duration::from_secs(interval_hours.saturating_mul(3600));
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(period);
+        // Skip immediate startup tick so worker boot stays fast; first scheduled sweep runs after 1 period.
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            match execute_retention_purge(
+                &state,
+                365,
+                None,
+                None,
+                Some("system_scheduler"),
+                "scheduled_retention_purge",
+            )
+            .await
+            {
+                Ok(res) => {
+                    tracing::info!(
+                        purged_otps = res.purged_otps,
+                        purged_sessions = res.purged_sessions,
+                        anonymized_pickups = res.anonymized_pickups,
+                        anonymized_reports = res.anonymized_reports,
+                        "Scheduled PII retention purge completed"
+                    );
+                }
+                Err(err) => {
+                    tracing::error!(error = ?err, "Scheduled PII retention purge failed");
+                }
+            }
+        }
+    });
 }
 
 /// `POST /api/v1/admin/retention/purge` (Admin only)
@@ -1247,30 +1389,13 @@ pub async fn purge_retention(
 ) -> Result<Json<RetentionPurgeResponse>, AppError> {
     let ip = extract_client_ip(&headers);
     let days = query.retention_days.unwrap_or(365).clamp(30, 3650);
-
-    let result = sqlx::query_as::<_, RetentionPurgeResponse>(
-        "SELECT purged_otps, purged_sessions, purged_idempotency, anonymized_pickups, anonymized_reports FROM purge_expired_pii($1)",
-    )
-    .bind(days)
-    .fetch_one(&state.pool)
-    .await?;
-
-    record_audit_log(
-        &state.pool,
+    let result = execute_retention_purge(
+        &state,
+        days,
+        Some(&ip),
         Some(admin.user_id),
         Some(admin.role.as_str()),
         "retention_purge",
-        None,
-        None,
-        Some(&ip),
-        serde_json::json!({
-            "retention_days": days,
-            "purged_otps": result.purged_otps,
-            "purged_sessions": result.purged_sessions,
-            "purged_idempotency": result.purged_idempotency,
-            "anonymized_pickups": result.anonymized_pickups,
-            "anonymized_reports": result.anonymized_reports,
-        }),
     )
     .await?;
 

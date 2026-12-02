@@ -31,6 +31,7 @@ impl Modify for SecurityAddon {
     modifiers(&SecurityAddon),
     paths(
         crate::routes::health::health_check,
+        crate::routes::health::readiness_check,
         crate::routes::auth::otp_login,
         crate::routes::auth::verify_otp,
         crate::routes::auth::phone_login,

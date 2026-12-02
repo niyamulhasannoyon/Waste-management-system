@@ -5,7 +5,7 @@ use axum::{
     Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use clean_savar_api::{build_router, config::AppConfig, db::AppState};
+use clean_savar_api::{build_router, config::AppConfig, db::AppState, storage::StorageConfig};
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::{
@@ -61,17 +61,9 @@ async fn setup_test_db() -> Option<PgPool> {
         .await
         .expect("connect to PostGIS test database");
 
-    let has_wards: Option<String> = sqlx::query_scalar("SELECT to_regclass('public.wards')::text")
-        .fetch_one(&pool)
+    clean_savar_api::db::run_migrations(&pool)
         .await
-        .expect("check wards table existence");
-
-    if has_wards.is_none() {
-        sqlx::migrate!("./migrations")
-            .run(&pool)
-            .await
-            .expect("apply migrations to empty test database");
-    }
+        .expect("apply migrations to test database");
 
     Some(pool)
 }
@@ -81,12 +73,21 @@ async fn spawn_test_server(pool: PgPool) -> TestServer {
         std::env::temp_dir().join(format!("clean-savar-it-uploads-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&upload_dir).expect("create temp upload directory");
 
+    let upload_dir_str = upload_dir.to_string_lossy().into_owned();
     let cfg = AppConfig {
         app_env: "development".to_string(),
         database_url: String::new(),
+        db_max_connections: 5,
+        db_acquire_timeout_secs: 5,
+        db_statement_timeout_ms: 10_000,
+        retention_purge_interval_hours: 0,
         bind_addr: "127.0.0.1:0".to_string(),
-        upload_dir: upload_dir.to_string_lossy().into_owned(),
+        upload_dir: upload_dir_str.clone(),
         public_upload_base_url: "http://127.0.0.1/uploads".to_string(),
+        storage: StorageConfig::Local {
+            upload_dir: upload_dir_str,
+            public_upload_base_url: "http://127.0.0.1/uploads".to_string(),
+        },
         max_upload_bytes: 5 * 1024 * 1024,
         cors_allowed_origins: vec!["http://localhost:3000".to_string()],
         trusted_proxy_ips: vec![],
@@ -246,8 +247,14 @@ async fn health_openapi_and_security_headers_work_against_postgis() {
 
     let health_json = health.json();
     assert_eq!(health_json["status"], "ok");
-    let pg_ver = health_json["postgis_version"].as_str().unwrap_or("");
+
+    let ready = send_http(server.addr, "GET", "/api/v1/ready", None, None, None).await;
+    assert_eq!(ready.status, 200);
+    let ready_json = ready.json();
+    assert_eq!(ready_json["status"], "ready");
+    let pg_ver = ready_json["postgis_version"].as_str().unwrap_or("");
     assert!(!pg_ver.is_empty());
+    assert!(ready_json["wards_count"].as_i64().unwrap_or(0) >= 15);
 
     let openapi = send_http(server.addr, "GET", "/api/v1/openapi.json", None, None, None).await;
     assert_eq!(openapi.status, 200);
@@ -443,7 +450,38 @@ async fn otp_rbac_pickup_masking_and_account_erasure_work_end_to_end() {
         "House 12, Bank Town, Savar"
     );
 
-    // 7. Self-erasure anonymizes PII, revokes active token, and writes audit log.
+    // 7. Attach an uploaded image to a citizen dump report and verify self-erasure deletes
+    //    the photo file alongside PII anonymization and session revocation.
+    let upload_key = format!("{}.png", Uuid::new_v4());
+    let uploaded_file_path = server.upload_dir.join(&upload_key);
+    std::fs::write(&uploaded_file_path, b"fake-png-asset").expect("seed uploaded photo file");
+    assert!(uploaded_file_path.exists());
+
+    let report_id = Uuid::new_v4();
+    let report_code = format!("CS-DR-{}", (Uuid::new_v4().as_u128() % 90000) + 10000);
+    sqlx::query(
+        r#"
+        INSERT INTO dump_reports (
+            id, tracking_code, user_id, reporter_name, reporter_phone, ward_id,
+            title_bn, description_bn, landmark, severity, status, location, photo_urls
+        )
+        VALUES (
+            $1, $2, $3, 'Test Reporter', $4, 1,
+            'Erase photo test', 'Photo cleanup verification', 'Bank Town', 'medium', 'reported',
+            ST_SetSRID(ST_MakePoint(90.2602, 23.8483), 4326),
+            $5::jsonb
+        )
+        "#,
+    )
+    .bind(report_id)
+    .bind(&report_code)
+    .bind(user_id)
+    .bind(&formatted_phone)
+    .bind(json!([format!("/uploads/{upload_key}")]))
+    .execute(&server.pool)
+    .await
+    .expect("insert dump report with photo");
+
     let erase = send_http(
         server.addr,
         "POST",
@@ -455,6 +493,11 @@ async fn otp_rbac_pickup_masking_and_account_erasure_work_end_to_end() {
     .await;
     assert_eq!(erase.status, 200);
     assert_eq!(erase.json()["anonymized_pickups"], 1);
+    assert_eq!(erase.json()["anonymized_reports"], 1);
+    assert!(
+        !uploaded_file_path.exists(),
+        "Uploaded report photo must be removed from storage on account erasure"
+    );
 
     let me_after = send_http(
         server.addr,
@@ -479,6 +522,10 @@ async fn otp_rbac_pickup_masking_and_account_erasure_work_end_to_end() {
     // Clean up test records so local/CI runs remain idempotent.
     let _ = sqlx::query("DELETE FROM status_events WHERE entity_id = $1")
         .bind(pickup_id)
+        .execute(&server.pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM dump_reports WHERE id = $1")
+        .bind(report_id)
         .execute(&server.pool)
         .await;
     let _ = sqlx::query("DELETE FROM pickup_requests WHERE id = $1")
@@ -582,12 +629,21 @@ async fn phone_login_verifies_firebase_token_and_issues_session() {
         std::env::temp_dir().join(format!("clean-savar-it-uploads-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&upload_dir).expect("create temp upload directory");
 
+    let upload_dir_str = upload_dir.to_string_lossy().into_owned();
     let cfg = AppConfig {
         app_env: "production".to_string(),
         database_url: String::new(),
+        db_max_connections: 5,
+        db_acquire_timeout_secs: 5,
+        db_statement_timeout_ms: 10_000,
+        retention_purge_interval_hours: 0,
         bind_addr: "127.0.0.1:0".to_string(),
-        upload_dir: upload_dir.to_string_lossy().into_owned(),
+        upload_dir: upload_dir_str.clone(),
         public_upload_base_url: "https://cdn.cleansavar.example/uploads".to_string(),
+        storage: StorageConfig::Local {
+            upload_dir: upload_dir_str,
+            public_upload_base_url: "https://cdn.cleansavar.example/uploads".to_string(),
+        },
         max_upload_bytes: 5 * 1024 * 1024,
         cors_allowed_origins: vec!["https://clean-savar.example".to_string()],
         trusted_proxy_ips: vec![],

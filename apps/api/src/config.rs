@@ -1,6 +1,6 @@
 use std::{env, net::IpAddr};
 
-use crate::db::normalize_bd_phone;
+use crate::{db::normalize_bd_phone, storage::StorageConfig};
 
 const DEV_ONLY_FALLBACK_AUTH_SECRET: &str =
     "clean-savar-local-dev-only-secret-do-not-use-in-prod-2026";
@@ -11,9 +11,14 @@ const DEV_ONLY_FALLBACK_AUTH_SECRET: &str =
 pub struct AppConfig {
     pub app_env: String,
     pub database_url: String,
+    pub db_max_connections: u32,
+    pub db_acquire_timeout_secs: u64,
+    pub db_statement_timeout_ms: u64,
+    pub retention_purge_interval_hours: u64,
     pub bind_addr: String,
     pub upload_dir: String,
     pub public_upload_base_url: String,
+    pub storage: StorageConfig,
     pub max_upload_bytes: usize,
     pub cors_allowed_origins: Vec<String>,
     pub trusted_proxy_ips: Vec<IpAddr>,
@@ -130,8 +135,37 @@ impl AppConfig {
             .unwrap_or_else(|| "0.0.0.0:8080".to_string());
         let upload_dir = lookup("UPLOAD_DIR").unwrap_or_else(|| "./uploads".to_string());
 
+        let storage_driver = match lookup("STORAGE_DRIVER")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+        {
+            Some(driver) => driver,
+            None if !is_production => "local".to_string(),
+            None => {
+                return Err(
+                    "STORAGE_DRIVER must be explicitly configured ('supabase' or 's3') in production"
+                        .to_string(),
+                );
+            }
+        };
+
+        if is_production && storage_driver == "local" {
+            return Err(
+                "STORAGE_DRIVER=local is disallowed in production because container/instance filesystems are ephemeral; configure 'supabase' or 's3'"
+                    .to_string(),
+            );
+        }
+
+        let supabase_url = lookup("SUPABASE_URL")
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
+        let supabase_bucket = lookup("SUPABASE_STORAGE_BUCKET")
+            .map(|s| s.trim().trim_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "reports".to_string());
+
         let public_upload_base_url = match lookup("PUBLIC_UPLOAD_BASE_URL")
-            .map(|s| s.trim().to_string())
+            .map(|s| s.trim().trim_end_matches('/').to_string())
             .filter(|s| !s.is_empty())
         {
             Some(url) => {
@@ -149,12 +183,88 @@ impl AppConfig {
                 }
                 url
             }
+            None if storage_driver == "supabase" => {
+                let sb_url = supabase_url.clone().ok_or_else(|| {
+                    "SUPABASE_URL must be set when STORAGE_DRIVER=supabase".to_string()
+                })?;
+                format!("{sb_url}/storage/v1/object/public/{supabase_bucket}")
+            }
             None if !is_production => "http://localhost:8080/uploads".to_string(),
             None => {
                 return Err(
                     "PUBLIC_UPLOAD_BASE_URL must be explicitly configured in production"
                         .to_string(),
                 );
+            }
+        };
+
+        let storage = match storage_driver.as_str() {
+            "local" => StorageConfig::Local {
+                upload_dir: upload_dir.clone(),
+                public_upload_base_url: public_upload_base_url.clone(),
+            },
+            "supabase" => {
+                let base_url = supabase_url.ok_or_else(|| {
+                    "SUPABASE_URL must be set when STORAGE_DRIVER=supabase".to_string()
+                })?;
+                if is_production && !base_url.starts_with("https://") {
+                    return Err("SUPABASE_URL must use https:// in production".to_string());
+                }
+                let service_role_key = lookup("SUPABASE_SERVICE_ROLE_KEY")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty() && !s.contains("replace_with_"))
+                    .ok_or_else(|| {
+                        "SUPABASE_SERVICE_ROLE_KEY must be configured when STORAGE_DRIVER=supabase"
+                            .to_string()
+                    })?;
+                StorageConfig::Supabase {
+                    base_url,
+                    service_role_key,
+                    bucket: supabase_bucket,
+                    public_upload_base_url: public_upload_base_url.clone(),
+                }
+            }
+            "s3" => {
+                let endpoint = lookup("S3_ENDPOINT")
+                    .map(|s| s.trim().trim_end_matches('/').to_string())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "S3_ENDPOINT must be set when STORAGE_DRIVER=s3".to_string())?;
+                if is_production && !endpoint.starts_with("https://") {
+                    return Err("S3_ENDPOINT must use https:// in production".to_string());
+                }
+                let bucket = lookup("S3_BUCKET")
+                    .map(|s| s.trim().trim_matches('/').to_string())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "S3_BUCKET must be set when STORAGE_DRIVER=s3".to_string())?;
+                let region = lookup("S3_REGION")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "auto".to_string());
+                let access_key_id = lookup("S3_ACCESS_KEY_ID")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "S3_ACCESS_KEY_ID must be set when STORAGE_DRIVER=s3".to_string()
+                    })?;
+                let secret_access_key = lookup("S3_SECRET_ACCESS_KEY")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "S3_SECRET_ACCESS_KEY must be set when STORAGE_DRIVER=s3".to_string()
+                    })?;
+                StorageConfig::S3 {
+                    endpoint,
+                    bucket,
+                    region,
+                    access_key_id,
+                    secret_access_key,
+                    public_upload_base_url: public_upload_base_url.clone(),
+                }
+            }
+            other => {
+                return Err(format!(
+                    "Unsupported STORAGE_DRIVER '{other}'; expected 'local', 'supabase', or 's3'"
+                ));
             }
         };
 
@@ -223,6 +333,16 @@ impl AppConfig {
             })
             .collect::<Result<Vec<_>, _>>()?;
 
+        let db_max_connections =
+            parse_i64_val(lookup("DATABASE_MAX_CONNECTIONS"), 20)?.clamp(2, 100) as u32;
+        let db_acquire_timeout_secs =
+            parse_i64_val(lookup("DATABASE_ACQUIRE_TIMEOUT_SECS"), 5)?.clamp(1, 60) as u64;
+        let db_statement_timeout_ms =
+            parse_i64_val(lookup("DATABASE_STATEMENT_TIMEOUT_MS"), 10_000)?.clamp(500, 120_000)
+                as u64;
+        let retention_purge_interval_hours =
+            parse_i64_val(lookup("RETENTION_PURGE_INTERVAL_HOURS"), 24)?.clamp(0, 720) as u64;
+
         let otp_ttl_seconds = parse_i64_val(lookup("OTP_TTL_SECONDS"), 300)?.clamp(60, 1800);
         let session_ttl_seconds =
             parse_i64_val(lookup("SESSION_TTL_SECONDS"), 604_800)?.clamp(300, 31_536_000);
@@ -246,9 +366,14 @@ impl AppConfig {
         Ok(Self {
             app_env,
             database_url,
+            db_max_connections,
+            db_acquire_timeout_secs,
+            db_statement_timeout_ms,
+            retention_purge_interval_hours,
             bind_addr,
             upload_dir,
             public_upload_base_url,
+            storage,
             max_upload_bytes,
             cors_allowed_origins,
             trusted_proxy_ips,
@@ -323,6 +448,13 @@ mod tests {
                 "prod-secret-key-at-least-32-chars-random-value-2026",
             ),
             ("FIREBASE_PROJECT_ID", "clean-savar-prod"),
+            ("STORAGE_DRIVER", "supabase"),
+            ("SUPABASE_URL", "https://sb.cleansavar.gov.bd"),
+            (
+                "SUPABASE_SERVICE_ROLE_KEY",
+                "test-service-role-key-at-least-32-chars",
+            ),
+            ("SUPABASE_STORAGE_BUCKET", "reports"),
             (
                 "PUBLIC_UPLOAD_BASE_URL",
                 "https://cdn.cleansavar.gov.bd/uploads",
@@ -346,7 +478,8 @@ mod tests {
             "DATABASE_URL",
             "AUTH_SECRET",
             "FIREBASE_PROJECT_ID",
-            "PUBLIC_UPLOAD_BASE_URL",
+            "STORAGE_DRIVER",
+            "SUPABASE_SERVICE_ROLE_KEY",
             "CORS_ALLOWED_ORIGINS",
         ] {
             let mut env = prod_env();
@@ -356,6 +489,13 @@ mod tests {
                 "missing {missing_key} must fail closed"
             );
         }
+
+        let mut local_storage = prod_env();
+        local_storage.insert("STORAGE_DRIVER", "local");
+        assert!(
+            AppConfig::from_lookup(|k| local_storage.get(k).map(|v| (*v).to_string())).is_err(),
+            "local storage driver must fail closed in production"
+        );
 
         let mut bad_cors = prod_env();
         bad_cors.insert("CORS_ALLOWED_ORIGINS", "http://localhost:3000");
