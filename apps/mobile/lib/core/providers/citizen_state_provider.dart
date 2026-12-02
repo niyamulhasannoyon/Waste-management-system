@@ -71,6 +71,7 @@ class CitizenState {
     String? defaultAddress,
     WardInfo? selectedWard,
     int? ecoPoints,
+    String? nextPickupWindow,
     List<PickupRequest>? pickups,
     List<HotspotReport>? hotspots,
     List<String>? notifications,
@@ -91,7 +92,7 @@ class CitizenState {
       defaultAddress: defaultAddress ?? this.defaultAddress,
       selectedWard: selectedWard ?? this.selectedWard,
       ecoPoints: ecoPoints ?? this.ecoPoints,
-      nextPickupWindow: nextPickupWindow,
+      nextPickupWindow: nextPickupWindow ?? this.nextPickupWindow,
       nextCollectorName: nextCollectorName,
       nextCollectorVehicle: nextCollectorVehicle,
       nextCollectorPhone: nextCollectorPhone,
@@ -359,6 +360,34 @@ class CitizenStateNotifier extends Notifier<CitizenState> {
     return challenge;
   }
 
+  void _validateServerRole(core.OtpAuthResult auth, AppRole expectedRole) {
+    final serverRole = auth.role.trim().toLowerCase();
+    if (expectedRole == AppRole.collector) {
+      if (serverRole == 'admin' || serverRole == 'pouro_admin') {
+        _api.setAuthToken(null);
+        throw const core.CleanSavarApiException(
+          403,
+          'পৌর অ্যাডমিন ও ব্যবস্থাপনার জন্য দয়া করে ক্লিন সাভার ওয়েব পোর্টাল ব্যবহার করুন।',
+        );
+      }
+      if (serverRole != 'collector' && serverRole != 'cleaner') {
+        _api.setAuthToken(null);
+        throw const core.CleanSavarApiException(
+          403,
+          'এই নম্বরটি পৌরসভার নিবন্ধিত পরিচ্ছন্নতাকর্মী হিসেবে যুক্ত নয়।',
+        );
+      }
+    } else if (expectedRole == AppRole.admin) {
+      if (serverRole != 'admin' && serverRole != 'pouro_admin') {
+        _api.setAuthToken(null);
+        throw const core.CleanSavarApiException(
+          403,
+          'আপনার অ্যাকাউন্টটি পৌর অ্যাডমিন হিসেবে অনুমোদিত নয়।',
+        );
+      }
+    }
+  }
+
   Future<core.OtpAuthResult> verifyCitizenOtp({
     required String otp,
     String? phone,
@@ -366,10 +395,9 @@ class CitizenStateNotifier extends Notifier<CitizenState> {
   }) async {
     final targetPhone = (phone ?? state.citizenPhone).trim();
     final auth = await _api.verifyOtp(phone: targetPhone, otp: otp.trim());
+    _validateServerRole(auth, expectedRole);
 
-    final effectiveRoleStr = (expectedRole == AppRole.admin)
-        ? 'admin'
-        : (expectedRole == AppRole.collector ? 'collector' : auth.role);
+    final effectiveRoleStr = auth.role.trim().toLowerCase();
 
     await _store.writeJsonMap(OfflineSyncStore.authSessionKey, {
       'token': auth.token,
@@ -388,11 +416,9 @@ class CitizenStateNotifier extends Notifier<CitizenState> {
       authenticatedRole: effectiveRoleStr,
       clearOtpPreview: true,
     );
-    if (expectedRole == AppRole.admin || effectiveRoleStr == 'admin') {
+    if (effectiveRoleStr == 'admin' || effectiveRoleStr == 'pouro_admin') {
       ref.read(appRoleProvider.notifier).setRole(AppRole.admin);
-    } else if (expectedRole == AppRole.collector ||
-        effectiveRoleStr == 'collector' ||
-        effectiveRoleStr == 'cleaner') {
+    } else if (effectiveRoleStr == 'collector' || effectiveRoleStr == 'cleaner') {
       ref.read(appRoleProvider.notifier).setRole(AppRole.collector);
       unawaited(ref.read(collectorStateProvider.notifier).refreshFromServer());
     } else {
@@ -411,24 +437,16 @@ class CitizenStateNotifier extends Notifier<CitizenState> {
     String? fullName,
     int? wardId,
   }) async {
-    final targetPhone = (phone ?? state.citizenPhone).trim();
-    final roleParam = (expectedRole == AppRole.admin)
-        ? 'admin'
-        : (expectedRole == AppRole.collector ? 'collector' : 'citizen');
-
     final auth = await _api.loginWithFirebaseToken(
       idToken: idToken,
       accessToken: accessToken,
-      phone: targetPhone,
       fullName: fullName ??
           (state.citizenFullName.isNotEmpty ? state.citizenFullName : null),
       wardId: wardId ?? state.selectedWard.id,
-      role: roleParam,
     );
+    _validateServerRole(auth, expectedRole);
 
-    final effectiveRoleStr = (expectedRole == AppRole.admin)
-        ? 'admin'
-        : (expectedRole == AppRole.collector ? 'collector' : auth.role);
+    final effectiveRoleStr = auth.role.trim().toLowerCase();
 
     await _store.writeJsonMap(OfflineSyncStore.authSessionKey, {
       'token': auth.token,
@@ -439,8 +457,11 @@ class CitizenStateNotifier extends Notifier<CitizenState> {
         (auth.nameBn != null && auth.nameBn!.trim().isNotEmpty)
             ? auth.nameBn!.trim()
             : state.citizenFullName;
+    final resolvedPhone = auth.phone.isNotEmpty
+        ? auth.phone
+        : (phone ?? state.citizenPhone).trim();
     state = state.copyWith(
-      citizenPhone: auth.phone.isNotEmpty ? auth.phone : targetPhone,
+      citizenPhone: resolvedPhone,
       citizenFullName: resolvedFullName,
       citizenName: resolvedFullName.split(' ').first,
       isAuthenticated: auth.token.isNotEmpty,
@@ -448,11 +469,9 @@ class CitizenStateNotifier extends Notifier<CitizenState> {
       authenticatedRole: effectiveRoleStr,
       clearOtpPreview: true,
     );
-    if (expectedRole == AppRole.admin || effectiveRoleStr == 'admin') {
+    if (effectiveRoleStr == 'admin' || effectiveRoleStr == 'pouro_admin') {
       ref.read(appRoleProvider.notifier).setRole(AppRole.admin);
-    } else if (expectedRole == AppRole.collector ||
-        effectiveRoleStr == 'collector' ||
-        effectiveRoleStr == 'cleaner') {
+    } else if (effectiveRoleStr == 'collector' || effectiveRoleStr == 'cleaner') {
       ref.read(appRoleProvider.notifier).setRole(AppRole.collector);
       unawaited(ref.read(collectorStateProvider.notifier).refreshFromServer());
     } else {
@@ -463,54 +482,19 @@ class CitizenStateNotifier extends Notifier<CitizenState> {
     return auth;
   }
 
-  Future<void> establishVerifiedSession({
-    required String phone,
-    required String fullName,
-    int? wardId,
-    AppRole role = AppRole.citizen,
-    String? token,
-  }) async {
-    final cleanDigits = phone.replaceAll(RegExp(r'\D'), '');
-    final sessionToken = token ??
-        'app_verified:$cleanDigits:user_${DateTime.now().millisecondsSinceEpoch}';
-    _api.setAuthToken(sessionToken);
-    final roleStr = (role == AppRole.admin)
-        ? 'admin'
-        : (role == AppRole.collector ? 'collector' : 'citizen');
-    await _store.writeJsonMap(OfflineSyncStore.authSessionKey, {
-      'token': sessionToken,
-      'phone': phone,
-      'role': roleStr,
-    });
-    final cleanFullName =
-        fullName.trim().isNotEmpty ? fullName.trim() : 'ব্যবহারকারী';
-    state = state.copyWith(
-      citizenPhone: phone,
-      citizenFullName: cleanFullName,
-      citizenName: cleanFullName.split(' ').first,
-      isAuthenticated: true,
-      isDemoPreview: false,
-      authenticatedRole: roleStr,
-      clearOtpPreview: true,
-    );
-    if (role == AppRole.admin) {
-      ref.read(appRoleProvider.notifier).setRole(AppRole.admin);
-    } else if (role == AppRole.collector) {
-      ref.read(appRoleProvider.notifier).setRole(AppRole.collector);
-      unawaited(ref.read(collectorStateProvider.notifier).refreshFromServer());
-    } else {
-      ref.read(appRoleProvider.notifier).setRole(AppRole.citizen);
-    }
-    await _persist();
-    unawaited(refreshFromServer());
-  }
-
   void enterDemoPreview({AppRole role = AppRole.citizen}) {
     if (!AppBuildConfig.enableDemoMode) return;
     ref.read(collectorStateProvider.notifier).loadDemoSample();
     ref.read(appRoleProvider.notifier).setRole(role);
     state = state.copyWith(
       isDemoPreview: true,
+      citizenName: 'রাফি',
+      citizenFullName: 'রাফি আহমেদ',
+      citizenPhone: '01715-883210',
+      defaultAddress: 'বাড়ি ১২, রোড ৩, ব্যাংক টাউন, সাভার',
+      selectedWard: SavarSeedData.defaultWard,
+      ecoPoints: 120,
+      nextPickupWindow: 'আগামীকাল সকাল ৯:০০ - ১০:০০',
       activeTabIndex: 0,
       clearOtpPreview: true,
     );

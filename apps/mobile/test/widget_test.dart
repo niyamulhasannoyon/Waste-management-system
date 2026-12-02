@@ -480,8 +480,8 @@ void main() {
     await tester.pumpWidget(_buildTestRoot());
     await tester.pumpAndSettle();
 
-    expect(find.text('নাগরিক লগইন'), findsOneWidget);
-    expect(find.text('কর্মী লগইন'), findsOneWidget);
+    expect(find.text('নাগরিক'), findsOneWidget);
+    expect(find.text('কর্মী'), findsOneWidget);
     expect(find.text('নাগরিক মোবাইল OTP লগইন'), findsOneWidget);
 
     await tester.ensureVisible(find.byKey(const ValueKey('login_send_otp_btn')));
@@ -507,8 +507,8 @@ void main() {
     await tester.tap(find.text('লগআউট'));
     await tester.pumpAndSettle();
 
-    expect(find.text('নাগরিক লগইন'), findsOneWidget);
-    expect(find.text('কর্মী লগইন'), findsOneWidget);
+    expect(find.text('নাগরিক'), findsOneWidget);
+    expect(find.text('কর্মী'), findsOneWidget);
   });
 
   testWidgets('Auth screen rejects non-collector phone on Collector tab and accepts collector OTP', (
@@ -577,7 +577,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('collector_logout_btn')));
     await tester.pumpAndSettle();
-    expect(find.text('কর্মী লগইন'), findsOneWidget);
+    expect(find.text('কর্মী'), findsOneWidget);
   });
 
   testWidgets('Offline demo buttons open Citizen & Collector demo modes cleanly', (

@@ -147,23 +147,31 @@ class CollectorStateNotifier extends Notifier<CollectorState> {
       workerName: 'মোঃ আলমগীর (ডেমো)',
       vehicleCode: 'SV-VAN-04',
       routeLabel: 'ওয়ার্ড ০৫ — ব্যাংক টাউন ও পাকিজা এলাকা',
-      stops: state.stops.isNotEmpty
-          ? state.stops
-          : SavarSeedData.initialRouteStops,
+      stops: state.stops.isNotEmpty ? state.stops : _demoRouteStops,
     );
   }
 
+  static const List<RouteStop> _demoRouteStops = [
+    RouteStop(
+      id: 'demo-stop-1',
+      houseNumber: 'বাসা ১৪',
+      roadName: 'রোড ৩, ব্যাংক টাউন',
+      areaLabel: 'ওয়ার্ড ০৫ — ব্যাংক টাউন ও পাকিজা এলাকা',
+      residentName: 'রাফি আহমেদ',
+      residentPhone: '01715-883210',
+      expectedQrCode: 'SV-W05-H14',
+    ),
+  ];
+
   Future<void> resetOnLogout() async {
     state = const CollectorState(
-      workerName: kDebugMode ? 'মোঃ আলমগীর (ডেমো)' : 'পরিচ্ছন্নতাকর্মী',
-      vehicleCode: kDebugMode ? 'SV-VAN-04' : '—',
-      routeLabel: kDebugMode
-          ? 'ওয়ার্ড ০৫ — ব্যাংক টাউন ও পাকিজা এলাকা'
-          : 'অ্যাসাইন করা রুট লোড হচ্ছে...',
+      workerName: 'পরিচ্ছন্নতাকর্মী',
+      vehicleCode: '—',
+      routeLabel: 'অ্যাসাইন করা রুট লোড হচ্ছে...',
       isOnDuty: false,
       isNetworkOnline: true,
       pendingSyncCount: 0,
-      stops: kDebugMode ? SavarSeedData.initialRouteStops : [],
+      stops: [],
     );
     await _persist();
   }

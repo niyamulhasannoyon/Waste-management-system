@@ -4,12 +4,12 @@ class AppBuildConfig {
 
   /// Enables offline Citizen & Collector demo preview from the login screen.
   ///
-  /// Defaults to `true` so evaluation/preview APKs and IPAs work without a live
-  /// backend server. Pass `--dart-define=ENABLE_DEMO_MODE=false` for strict
-  /// production store builds where only verified OTP sessions are allowed.
+  /// Defaults to `false` in release builds (`dart.vm.product == true`) so
+  /// production binaries fail closed, while keeping debug/widget tests runnable
+  /// unless explicitly overridden via `--dart-define=ENABLE_DEMO_MODE=false`.
   static const bool enableDemoMode = bool.fromEnvironment(
     'ENABLE_DEMO_MODE',
-    defaultValue: true,
+    defaultValue: !bool.fromEnvironment('dart.vm.product'),
   );
 
   /// Google OAuth Web Client ID (used as serverClientId for Google Play Services ID token exchange)

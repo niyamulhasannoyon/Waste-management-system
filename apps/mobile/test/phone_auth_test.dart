@@ -40,7 +40,7 @@ class _MockFirebaseApiClient extends core.CleanSavarApiClient {
       );
     }
 
-    if (role == 'collector' && (idToken?.contains('admin') == true)) {
+    if (idToken?.contains('admin') == true) {
       return const core.OtpAuthResult(
         token: 'admin_jwt_token',
         userId: 'adm-uuid-1',
@@ -50,7 +50,7 @@ class _MockFirebaseApiClient extends core.CleanSavarApiClient {
       );
     }
 
-    if (role == 'collector' && (idToken?.contains('non_collector') == true)) {
+    if (idToken?.contains('non_collector') == true) {
       return const core.OtpAuthResult(
         token: 'citizen_jwt_token',
         userId: 'cit-uuid-1',
@@ -60,7 +60,7 @@ class _MockFirebaseApiClient extends core.CleanSavarApiClient {
       );
     }
 
-    final isCollector = role == 'collector';
+    final isCollector = idToken?.contains('collector') == true;
     return core.OtpAuthResult(
       token: isCollector ? 'collector_jwt_token' : 'citizen_jwt_token',
       userId: isCollector ? 'col-uuid-1' : 'cit-uuid-1',
@@ -380,7 +380,7 @@ void main() {
       expect(find.text('Google দিয়ে সাইন-ইন করুন'), findsOneWidget);
     });
 
-    testWidgets('Google sign-in button completes login and transitions to Citizen shell cleanly', (tester) async {
+    testWidgets('Google sign-in fails closed when FirebaseAuth plugin is unavailable (no synthetic bypass token)', (tester) async {
       final mockApi = _MockFirebaseApiClient();
       await tester.pumpWidget(
         ProviderScope(
@@ -400,11 +400,12 @@ void main() {
       await tester.tap(googleBtnFinder);
       await tester.pumpAndSettle();
 
-      expect(mockApi.firebaseTokenEndpointCalled, isTrue);
-      expect(find.textContaining('রাফি'), findsWidgets);
+      expect(mockApi.firebaseTokenEndpointCalled, isFalse);
+      expect(find.byKey(const ValueKey('login_google_btn')), findsOneWidget);
+      expect(find.textContaining('Google সাইন-ইন সম্পন্ন করা যায়নি'), findsOneWidget);
     });
 
-    testWidgets('Google sign-in fallback with custom phone number transitions cleanly without getting stuck', (tester) async {
+    testWidgets('Google sign-in with custom phone number also fails closed without a verified Firebase token', (tester) async {
       final mockApi = _MockFirebaseApiClient();
       await tester.pumpWidget(
         ProviderScope(
@@ -419,7 +420,6 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Enter user details as shown in user video: Name and Phone number
       final nameField = find.byKey(const ValueKey('login_name_input'));
       final phoneField = find.byKey(const ValueKey('login_phone_input'));
       await tester.enterText(nameField, 'Niyamul Hasan');
@@ -431,8 +431,9 @@ void main() {
       await tester.tap(googleBtnFinder);
       await tester.pumpAndSettle();
 
-      expect(mockApi.firebaseTokenEndpointCalled, isTrue);
-      expect(find.textContaining('রাফি'), findsWidgets);
+      expect(mockApi.firebaseTokenEndpointCalled, isFalse);
+      expect(find.byKey(const ValueKey('login_google_btn')), findsOneWidget);
+      expect(find.textContaining('Google সাইন-ইন সম্পন্ন করা যায়নি'), findsOneWidget);
     });
   });
 }

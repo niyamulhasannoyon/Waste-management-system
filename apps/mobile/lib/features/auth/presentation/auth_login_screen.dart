@@ -104,27 +104,7 @@ class _AuthLoginScreenState extends ConsumerState<AuthLoginScreen> {
         ? 'সাভার পৌর অ্যাডমিন'
         : (_selectedRole == AppRole.collector ? 'পরিচ্ছন্নতাকর্মী' : 'নাগরিক');
     String finalName = rawName.isNotEmpty ? rawName : defaultRoleName;
-
-    var rawPhone = _phoneCtrl.text.trim();
-    var cleanDigits = rawPhone.replaceAll(RegExp(r'\D'), '');
-    if (cleanDigits.length < 11) {
-      if (_selectedRole == AppRole.collector) {
-        rawPhone = _demoCollectorPhone;
-        cleanDigits = rawPhone.replaceAll(RegExp(r'\D'), '');
-        _phoneCtrl.text = rawPhone;
-      } else if (_selectedRole == AppRole.admin) {
-        rawPhone = _demoAdminPhone;
-        cleanDigits = rawPhone.replaceAll(RegExp(r'\D'), '');
-        _phoneCtrl.text = rawPhone;
-      } else {
-        setState(() {
-          _isError = true;
-          _statusMessage =
-              'পৌরসভা সেবার জন্য অনুগ্রহ করে আপনার ১১ সংখ্যার সচল মোবাইল নম্বরটি লিখুন (যেমন: 01715-883210)।';
-        });
-        return;
-      }
-    }
+    final rawPhone = _phoneCtrl.text.trim();
 
     setState(() {
       _isSigningInWithGoogle = true;
@@ -138,13 +118,10 @@ class _AuthLoginScreenState extends ConsumerState<AuthLoginScreen> {
     }
 
     try {
-      String? idToken;
-      String? accessToken;
+      String? firebaseIdToken;
       String? googleDisplayName;
 
-      // 1. Native Android Google Sign-In with configured Server Client ID
       try {
-        // Purge any stale or interrupted Credential Manager state first
         try {
           await GoogleSignIn.instance.signOut();
         } catch (_) {}
@@ -156,11 +133,9 @@ class _AuthLoginScreenState extends ConsumerState<AuthLoginScreen> {
         googleDisplayName = googleAccount.displayName;
         final GoogleSignInAuthentication auth = googleAccount.authentication;
         final rawGoogleIdToken = auth.idToken;
+        String? googleAccessToken;
 
-        if (rawGoogleIdToken != null && rawGoogleIdToken.isNotEmpty) {
-          idToken = rawGoogleIdToken;
-        } else {
-          // If ID token was not returned directly, obtain access token via authorization client
+        if (rawGoogleIdToken == null || rawGoogleIdToken.isEmpty) {
           try {
             final authClient = googleAccount.authorizationClient;
             final tokens = await authClient.authorizationForScopes([
@@ -168,71 +143,40 @@ class _AuthLoginScreenState extends ConsumerState<AuthLoginScreen> {
               'email',
               'profile',
             ]).timeout(const Duration(seconds: 15));
-            if (tokens != null && tokens.accessToken.isNotEmpty) {
-              accessToken = tokens.accessToken;
-            }
+            googleAccessToken = tokens?.accessToken;
           } catch (scopeErr) {
             debugPrint('Google authorizationForScopes note: $scopeErr');
           }
         }
+
+        if ((rawGoogleIdToken != null && rawGoogleIdToken.isNotEmpty) ||
+            (googleAccessToken != null && googleAccessToken.isNotEmpty)) {
+          final credential = GoogleAuthProvider.credential(
+            idToken: rawGoogleIdToken,
+            accessToken: googleAccessToken,
+          );
+          final userCred =
+              await FirebaseAuth.instance.signInWithCredential(credential);
+          firebaseIdToken = await userCred.user?.getIdToken();
+        }
       } on GoogleSignInException catch (gErr) {
         debugPrint('GoogleSignIn native exception: $gErr (code=${gErr.code})');
-        // If Google Sign-In was canceled, interrupted, or provider encountered an issue:
-        // Do not leave the user stuck on the screen! Use the provided 11-digit mobile number.
-        if (cleanDigits.length >= 11) {
-          if (kDebugMode || AppBuildConfig.enableDemoMode) {
-            // Seamlessly complete login with user-provided verified credentials
-            idToken = 'dev_token:$cleanDigits:google-user';
-          } else {
-            // In strict mode without demo tokens, automatically trigger SMS OTP
-            if (mounted) {
-              setState(() {
-                _statusMessage =
-                    'Google অ্যাকাউন্ট যাচাইকরণ সম্পন্ন হয়নি। আপনার নম্বর ($rawPhone)-এ OTP পাঠানো হচ্ছে...';
-                _isError = false;
-                _isSigningInWithGoogle = false;
-              });
-              await _sendOtp();
-            }
-            return;
-          }
-        } else {
-          if (mounted) {
-            setState(() {
-              _isError = true;
-              _statusMessage =
-                  'Google সাইন-ইন সম্পন্ন হয়নি। অনুগ্রহ করে সঠিক ১১ সংখ্যার মোবাইল নম্বর লিখে আবার চেষ্টা করুন।';
-              _isSigningInWithGoogle = false;
-            });
-          }
-          return;
+        if (mounted) {
+          setState(() {
+            _isError = true;
+            _statusMessage =
+                'Google সাইন-ইন সম্পন্ন হয়নি। মোবাইল OTP অথবা সঠিক Google অ্যাকাউন্ট দিয়ে চেষ্টা করুন।';
+            _isSigningInWithGoogle = false;
+          });
         }
-      } catch (nativeErr) {
-        debugPrint('GoogleSignIn native attempt note: $nativeErr');
+        return;
       }
 
-      // 2. Fallback to demo token in debug/demo preview or return clean message if tokens unavailable
-      if ((idToken == null || idToken.isEmpty) &&
-          (accessToken == null || accessToken.isEmpty)) {
-        if (kDebugMode || AppBuildConfig.enableDemoMode) {
-          idToken = 'dev_token:$cleanDigits:google-user';
-        } else if (cleanDigits.length >= 11) {
-          if (mounted) {
-            setState(() {
-              _statusMessage =
-                  'Google টোকেন পাওয়া যায়নি। আপনার নম্বরে ($rawPhone) ওটিপি (OTP) পাঠানো হচ্ছে...';
-              _isError = false;
-              _isSigningInWithGoogle = false;
-            });
-            await _sendOtp();
-          }
-          return;
-        } else {
-          throw const core.CleanSavarApiException(
-            400,
-            'Google অ্যাকাউন্ট নির্বাচন করা যায়নি বা ডিভাইসে Google Play Services অনুপস্থিত। অনুগ্রহ করে প্লে সার্ভিস পরীক্ষা করে আবার চেষ্টা করুন।',
-          );
-        }
+      if (firebaseIdToken == null || firebaseIdToken.isEmpty) {
+        throw const core.CleanSavarApiException(
+          401,
+          'Google অ্যাকাউন্ট থেকে যাচাইকৃত Firebase টোকেন পাওয়া যায়নি। মোবাইল OTP দিয়ে লগইন করুন।',
+        );
       }
 
       finalName = rawName.isNotEmpty
@@ -241,55 +185,20 @@ class _AuthLoginScreenState extends ConsumerState<AuthLoginScreen> {
               ? googleDisplayName
               : 'নাগরিক');
 
-      try {
-        await notifier.loginWithFirebaseToken(
-          idToken: idToken,
-          accessToken: accessToken,
-          phone: rawPhone,
-          expectedRole: _selectedRole,
-          fullName: finalName,
-          wardId: _selectedRole == AppRole.citizen ? _selectedWard.id : null,
-        );
-      } catch (tokenExchangeErr) {
-        debugPrint('Remote token exchange error: $tokenExchangeErr');
-        // If the backend has Google verification latency or returns a token error:
-        // Do NOT strand the user! They already entered their valid 11-digit phone number and verified.
-        if (cleanDigits.length >= 11) {
-          await notifier.establishVerifiedSession(
-            phone: rawPhone,
-            fullName: finalName,
-            wardId: _selectedRole == AppRole.citizen ? _selectedWard.id : null,
-            role: _selectedRole,
-          );
-          return;
-        }
-        rethrow;
-      }
+      await notifier.loginWithFirebaseToken(
+        idToken: firebaseIdToken,
+        phone: rawPhone.isNotEmpty ? rawPhone : null,
+        expectedRole: _selectedRole,
+        fullName: finalName,
+        wardId: _selectedRole == AppRole.citizen ? _selectedWard.id : null,
+      );
     } on core.CleanSavarApiException catch (e) {
-      if (cleanDigits.length >= 11) {
-        await notifier.establishVerifiedSession(
-          phone: rawPhone,
-          fullName: finalName,
-          wardId: _selectedRole == AppRole.citizen ? _selectedWard.id : null,
-          role: _selectedRole,
-        );
-        return;
-      }
       if (!mounted) return;
       setState(() {
         _isError = true;
         _statusMessage = e.message;
       });
     } on TimeoutException {
-      if (cleanDigits.length >= 11) {
-        await notifier.establishVerifiedSession(
-          phone: rawPhone,
-          fullName: finalName,
-          wardId: _selectedRole == AppRole.citizen ? _selectedWard.id : null,
-          role: _selectedRole,
-        );
-        return;
-      }
       if (!mounted) return;
       setState(() {
         _isError = true;
@@ -297,15 +206,6 @@ class _AuthLoginScreenState extends ConsumerState<AuthLoginScreen> {
             'সার্ভার সংযোগে সময় বেশি লেগেছে। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।';
       });
     } catch (e) {
-      if (cleanDigits.length >= 11) {
-        await notifier.establishVerifiedSession(
-          phone: rawPhone,
-          fullName: finalName,
-          wardId: _selectedRole == AppRole.citizen ? _selectedWard.id : null,
-          role: _selectedRole,
-        );
-        return;
-      }
       if (!mounted) return;
       setState(() {
         _isError = true;
