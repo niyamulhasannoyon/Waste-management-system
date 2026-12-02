@@ -8,7 +8,8 @@ Generated from live local integration tests against `clean_savar_test` (PostgreS
 
 | Method | Path | Expected (Anon / Cit / Col / Par / Adm) | Actual Observed (Anon / Cit / Col / Par / Adm) | Phase 1 Status / Notes |
 | --- | --- | --- | --- | --- |
-| `GET` | `/api/v1/health` | `200 / 200 / 200 / 200 / 200` | `200 / 200 / 200 / 200 / 200` | Public liveness+DB check (split `/ready` in Phase 2) |
+| `GET` | `/api/v1/health` | `200 / 200 / 200 / 200 / 200` | `200 / 200 / 200 / 200 / 200` | **F-15 FIXED**: Lightweight liveness check (no DB round-trip) |
+| `GET` | `/api/v1/ready` | `200 / 200 / 200 / 200 / 200` (`503` if DB/migrations missing) | Verified `200` against PostGIS + `wards_count >= 15` | **F-15 FIXED**: Database, PostGIS & migration readiness probe |
 | `GET` | `/api/v1/openapi.json` | `200 / 200 / 200 / 200 / 200` | `200 / 200 / 200 / 200 / 200` | Public OpenAPI schema |
 | `POST` | `/api/v1/auth/otp-login` | `403` in prod (`200` in dev-only `OTP_DEV_MODE`) | Verified (`403` in prod / `OTP_DEV_MODE=false`; IP rate-limited via Postgres `rate_limit_buckets`) | **F-08, F-14**: Disabled in production until SMS gateway is wired |
 | `POST` | `/api/v1/auth/otp-verify` | `403` in prod (`401` bad OTP in dev) | Verified (`403` in prod; `401` on bad OTP in dev) | **F-08, F-14**: Disabled in production; delegates strictly to Firebase RS256 if `id_token` supplied |
