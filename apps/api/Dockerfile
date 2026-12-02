@@ -1,10 +1,10 @@
 FROM rust:1-slim-bookworm AS builder
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
 COPY migrations ./migrations
 COPY src ./src
-RUN cargo build --release --bin server
+RUN cargo build --release --locked --bin server --bin migrate
 
 FROM debian:bookworm-slim
 WORKDIR /app
@@ -17,10 +17,11 @@ RUN apt-get update \
     && chown -R clean_savar:clean_savar /app
 
 COPY --from=builder /app/target/release/server /usr/local/bin/clean-savar-api
+COPY --from=builder /app/target/release/migrate /usr/local/bin/clean-savar-migrate
 COPY migrations ./migrations
 
 USER clean_savar
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -sf http://127.0.0.1:8080/api/v1/health || exit 1
+    CMD curl -sf http://127.0.0.1:${PORT:-8080}/api/v1/health || exit 1
 CMD ["clean-savar-api"]

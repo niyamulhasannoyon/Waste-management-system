@@ -36,11 +36,12 @@ jobs:
       - name: Install PostgreSQL client
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
 
-      - name: Apply PostGIS schema and Savar ward seeds
+      - name: Apply ALL PostGIS migrations in order
         run: |
-          psql -h 127.0.0.1 -U clean_savar -d clean_savar -v ON_ERROR_STOP=1 -f apps/api/migrations/0001_init_postgis.sql
-          psql -h 127.0.0.1 -U clean_savar -d clean_savar -v ON_ERROR_STOP=1 -f apps/api/migrations/0002_seed_savar_wards.sql
-          psql -h 127.0.0.1 -U clean_savar -d clean_savar -v ON_ERROR_STOP=1 -f apps/api/migrations/0003_indexes_audit_retention.sql
+          for f in $(ls -1 apps/api/migrations/*.sql | sort); do
+            echo "Applying $f"
+            psql -h 127.0.0.1 -U clean_savar -d clean_savar -v ON_ERROR_STOP=1 -f "$f"
+          done
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -60,9 +61,9 @@ jobs:
         working-directory: apps/api
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: Unit tests (cargo test)
+      - name: Locked unit & integration tests (cargo test)
         working-directory: apps/api
-        run: cargo test --locked || cargo test
+        run: cargo test --locked -- --test-threads=1
 
   web-portal:
     name: Next.js Web Portal
@@ -137,19 +138,19 @@ jobs:
         run: |
           docker run --rm -v "${{ github.workspace }}:/repo" ghcr.io/gitleaks/gitleaks:latest git -v --redact /repo
 
-      - name: Setup Rust & install cargo-audit
+      - name: Setup Rust & install security scanners
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install cargo-audit
+      - name: Install cargo-audit & cargo-deny
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-audit
+          tool: cargo-audit,cargo-deny
 
-      - name: Audit Rust API dependencies
+      - name: Audit Rust API dependencies (locked)
         working-directory: apps/api
         run: |
-          cargo generate-lockfile
           cargo audit
+          cargo deny check advisories bans sources
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -162,9 +163,4 @@ jobs:
         working-directory: apps/web
         run: |
           npm ci --ignore-scripts
-          npm audit --audit-level=critical
-
-      - name: Advisory high-severity npm audit report
-        working-directory: apps/web
-        continue-on-error: true
-        run: npm audit --audit-level=high
+          npm audit --omit=dev --audit-level=high

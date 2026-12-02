@@ -4,7 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libs
 COPY apps/api/Cargo.toml apps/api/Cargo.lock ./
 COPY apps/api/migrations ./migrations
 COPY apps/api/src ./src
-RUN cargo build --release --bin server
+RUN cargo build --release --locked --bin server --bin migrate
 
 FROM debian:bookworm-slim
 WORKDIR /app
@@ -17,6 +17,7 @@ RUN apt-get update \
     && chown -R clean_savar:clean_savar /app
 
 COPY --from=builder /app/target/release/server /usr/local/bin/clean-savar-api
+COPY --from=builder /app/target/release/migrate /usr/local/bin/clean-savar-migrate
 COPY apps/api/migrations ./migrations
 
 USER clean_savar
